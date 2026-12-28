@@ -44,6 +44,11 @@ import json
 # =========================
 
 
+def is_sdi_metadata(item):
+    name = getattr(item, "filename", None) or str(item)
+    return name.lower().endswith("_metadato.xml")
+
+
 def import_metadata(path):
     """Identità originale e impronta conservativa, prima dei fallback contabili."""
     path = Path(path)
@@ -716,70 +721,13 @@ def _is_p7m_file(file_path: Path) -> bool:
 
 
 def _extract_xml_from_p7m(p7m_path: Path, *, logger: Optional[logging.Logger] = None) -> bytes:
-    """
-    Estrae il contenuto XML da un file P7M.
-    
-    I file FatturaPA P7M contengono l'XML codificato in Base64
-    all'interno di una struttura di firma digitale PKCS#7.
-    
-    :param p7m_path: percorso del file P7M
-    :return: contenuto XML come bytes
-    :raises P7MExtractionError: se l'estrazione fallisce
-    """
-
-    openssl_xml = _extract_xml_from_p7m_openssl(p7m_path, logger=logger)
-    if openssl_xml:
-        return openssl_xml
-
-    try:
-        data = p7m_path.read_bytes()
-
-        def _is_base64ish(buf: bytes) -> bool:
-            allowed = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\r\n"
-            return all(b in allowed for b in buf)
-
-        path_used = "base64" if _is_base64ish(data) else "der"
-
-        if path_used == "base64":
-            cleaned = b"".join(data.split())
-            missing_padding = len(cleaned) % 4
-            if missing_padding:
-                cleaned += b"=" * (4 - missing_padding)
-            decoded = base64.b64decode(cleaned, validate=False)
-        else:
-            decoded = data
-
-        xml_start = _find_xml_start(decoded)
-        if xml_start < 0:
-            head = repr(decoded[:200])
-            raise P7MExtractionError(
-                f"Contenuto XML non trovato nel file P7M: file={p7m_path.name} size={len(data)} head_bytes={head} path={path_used}"
-            )
-
-        xml_end = _find_xml_end(decoded, xml_start)
-        if xml_end <= xml_start:
-            candidate = _clean_xml_bytes(decoded[xml_start:])
-            candidate = _ensure_root_closed(candidate)
-            return candidate
-
-        xml_content = decoded[xml_start:xml_end]
-        xml_content = _clean_xml_bytes(xml_content)
-        return xml_content
-
-    except base64.binascii.Error as exc:
-        openssl_xml = _extract_xml_from_p7m_openssl(p7m_path, logger=logger)
-        if openssl_xml:
-            return openssl_xml
-        raise P7MExtractionError(
-            f"Errore decodifica Base64 del file P7M: {exc}"
-        ) from exc
-    except Exception as exc:
-        openssl_xml = _extract_xml_from_p7m_openssl(p7m_path, logger=logger)
-        if openssl_xml:
-            return openssl_xml
-        raise P7MExtractionError(
-            f"Errore durante l'estrazione XML da P7M: {exc}"
-        ) from exc
+    """Decodifica CMS senza ritagliare XML dalla busta binaria."""
+    if not _find_openssl_bin(logger=logger):
+        raise P7MExtractionError("OpenSSL assente: impossibile leggere il P7M")
+    xml = _extract_xml_from_p7m_openssl(p7m_path, logger=logger)
+    if not xml:
+        raise P7MExtractionError("Estrazione CMS fallita: controllare il P7M e OpenSSL")
+    return xml
 
 
 _OPENSSL_MISSING_LOGGED = False
@@ -822,7 +770,17 @@ def _extract_xml_from_p7m_openssl(
     attempts = []
     last_error = None
     for inform in ("DER", "PEM"):
-        for mode in ("smime", "cms"):
+        for mode in ("cms", "smime"):
+            # Supporta anche buste DER trasferite come Base64 puro.
+            encoded = None
+            if inform == "DER" and mode == "cms":
+                raw = p7m_path.read_bytes()
+                if not raw.startswith(b"0") and not raw.lstrip().startswith(b"-----"):
+                    compact = b"".join(raw.split())
+                    try:
+                        encoded = base64.b64decode(compact + b"=" * (-len(compact) % 4), validate=True)
+                    except ValueError:
+                        pass
             out_path = None
             try:
                 with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tmp_out:
@@ -831,15 +789,15 @@ def _extract_xml_from_p7m_openssl(
                     openssl_bin,
                     mode,
                     "-verify",
-                    "-in",
-                    str(p7m_path),
+                    "-binary",
+                    *([] if encoded is not None else ["-in", str(p7m_path)]),
                     "-inform",
                     inform,
                     "-noverify",
                     "-out",
                     out_path,
                 ]
-                result = subprocess.run(cmd, capture_output=True, text=True)
+                result = subprocess.run(cmd, input=encoded, capture_output=True, timeout=30)
                 attempts.append(f"{mode}:{inform}:{result.returncode}")
                 if result.returncode == 0 and Path(out_path).is_file():
                     data = Path(out_path).read_bytes()
@@ -855,8 +813,8 @@ def _extract_xml_from_p7m_openssl(
                                     "inform": inform,
                                 },
                             )
-                        return _clean_xml_bytes(data)
-                last_error = (result.stderr or result.stdout or "").strip() or last_error
+                        return data
+                last_error = (result.stderr or b"").decode(errors="replace").strip() or last_error
             except Exception as exc:
                 last_error = str(exc)
             finally:
@@ -882,6 +840,12 @@ def _clean_xml_bytes(data: bytes) -> bytes:
     Rimuove solo byte NUL e control < 0x20 esclusi \t, \n, \r.
     Non decodifica/re-encoda il contenuto.
     """
+    # Le riparazioni testuali alterano anche CDATA ben formati.
+    try:
+        etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
+        return data
+    except etree.XMLSyntaxError:
+        pass
     allowed_ctrl = {9, 10, 13}
     cleaned = bytearray()
     for b in data:

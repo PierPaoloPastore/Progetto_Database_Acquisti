@@ -88,9 +88,12 @@ def _run_import_paths_locked(
     from app.services.import_recovery_service import import_file, summarize, recover_imports
     batch_id = batch_id or str(uuid4())
     recover_imports()
+    from app.parsers.fatturapa_parser import is_sdi_metadata
+    invoices = [item for item in xml_files if not is_sdi_metadata(item)]
     payloads = [import_file(path, batch_id, import_source, archive_base, legal_entity_id)
-                for path in xml_files]
+                for path in invoices]
     summary = summarize(payloads, batch_id)
+    summary["ignored_metadata"] = len(xml_files) - len(invoices)
     summary["folder"] = import_source
     try:
         report = _write_import_report(summary, import_source, logger)

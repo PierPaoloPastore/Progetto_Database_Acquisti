@@ -15,10 +15,11 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from uuid import uuid4
 
+from lxml import etree
 from flask import current_app, g
 
 from app.models import Document
-from app.parsers.fatturapa_parser import import_metadata
+from app.parsers.fatturapa_parser import import_metadata, P7MExtractionError
 from app.repositories import import_log_repo as registry
 from app.services import settings_service
 from app.services.unit_of_work import UnitOfWork
@@ -470,6 +471,13 @@ def import_file(source, batch_id, import_source, archive_base, forced_entity=Non
             payload.update(state="conflict" if isinstance(exc, ImportConflict) else "failed",
                            error_code=type(exc).__name__,
                            message=str(exc) if isinstance(exc, (ImportConflict, ValueError)) else "Importazione non completata; verificare deposito e database")
+            if isinstance(exc, etree.XMLSyntaxError):
+                line, column = exc.position
+                payload["message"] = f"XML non leggibile alla riga {line}, colonna {column}"
+                current_app.logger.error("Errore XML batch=%s: %s", batch_id, exc)
+            elif isinstance(exc, P7MExtractionError):
+                payload["message"] = "Estrazione P7M fallita: verificare OpenSSL e file firmato"
+                current_app.logger.error("Errore P7M batch=%s: %s", batch_id, exc)
             # Nessun testo SQL/parametro nel registro pubblico.
             payload["cause"] = type(exc).__name__
             original = getattr(exc, "orig", exc)
