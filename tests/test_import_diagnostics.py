@@ -43,26 +43,47 @@ def signed(data, fmt="DER", stream=False):
 
 
 class InputDiagnosticsTests(unittest.TestCase):
-    @unittest.skipUnless(inputs.SECONDARY_ENGINE == "Bouncy Castle" and
-                         (inputs.CMS_DIR / "VerifyCms.class").is_file(), "Richiede il verificatore Java")
     def test_bouncy_castle_valid_and_tampered(self):
         xml = invoice()
         for fmt in ("DER", "PEM"):
-            self.assertEqual(inputs.verify_secondary(signed(xml, fmt), fmt), ("verified", xml))
+            self.assertEqual(inputs.verify_bouncy_castle(signed(xml, fmt), fmt), ("verified", xml))
         invalid = signed(xml).replace(b"Prova", b"Falsa", 1)
-        self.assertEqual(inputs.verify_secondary(invalid, "DER"), ("not_verified", None))
+        self.assertEqual(inputs.verify_bouncy_castle(invalid, "DER"), ("not_verified", None))
 
-    def test_comparison_requires_matching_content_and_preserves_openssl_errors(self):
-        with patch.object(inputs, "verify_envelope", return_value=b"<a/>"):
-            with patch.object(inputs, "verify_secondary", return_value=("verified", b"<b/>")):
-                data, _, problem = inputs.compare_envelope(b"data", "DER", "openssl")
-                self.assertIsNone(data)
-                self.assertEqual(problem.code, "P7M_SIGNATURE_VERIFICATION_FAILED")
-            with patch.object(inputs, "verify_secondary", return_value=("unavailable", None)):
-                data, statuses, problem = inputs.compare_envelope(b"data", "DER", "openssl")
-                self.assertEqual((data, statuses, problem), (b"<a/>", ("verified", "unavailable"), None))
-        with patch.object(inputs, "verify_secondary", return_value=("verified", invoice())):
-            self.problem("P7M_OPENSSL_MISSING", self.read_without_openssl, signed(invoice()))
+    def test_all_signers_required_and_no_detached_content(self):
+        xml = invoice()
+
+        def run(*args):
+            return subprocess.run([inputs.find_openssl(), *args], input=xml, cwd=fixtures.name,
+                                  capture_output=True, check=True, timeout=20).stdout
+
+        run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=Second signer", "-keyout", "key2", "-out", "cert2")
+        args = ("cms", "-sign", "-binary", "-outform", "DER", "-signer", "cert", "-inkey", "key",
+                "-signer", "cert2", "-inkey", "key2")
+        envelope = run(*args, "-nodetach")
+        self.assertEqual(self.read(envelope)[0], xml)
+        # In DER senza attributi non firmati l'ultimo byte appartiene alla seconda firma.
+        damaged = envelope[:-1] + bytes([envelope[-1] ^ 1])
+        for invalid in (damaged, run(*args)):
+            self.problem("P7M_SIGNATURE_VERIFICATION_FAILED", self.read, invalid)
+
+    def test_matching_content_required_and_openssl_optional(self):
+        with patch.object(inputs, "verify_envelope", return_value=b"<a/>"), patch.object(
+                inputs, "verify_bouncy_castle", return_value=("verified", b"<b/>")):
+            data, _, problem = inputs.compare_envelope(b"data", "DER", "openssl")
+            self.assertIsNone(data)
+            self.assertEqual(problem.code, "P7M_SIGNATURE_VERIFICATION_FAILED")
+        xml = invoice()
+        content, facts = self.read_without_openssl(signed(xml))
+        self.assertEqual(content, xml)
+        self.assertEqual(facts["signature_checks"][0]["openssl_code"], "P7M_OPENSSL_MISSING")
+        self.assertEqual(facts["method"], "bouncy-castle-cms")
+
+    def test_java_failure_or_timeout_is_temporary(self):
+        for exc in (FileNotFoundError(), subprocess.TimeoutExpired("java", 15)):
+            with patch.object(inputs.subprocess, "run", side_effect=exc):
+                self.assertEqual(inputs.verify_bouncy_castle(b"0", "DER"), ("unavailable", None))
 
     def read_without_openssl(self, data):
         path = Path(fixtures.name) / "missing.p7m"
@@ -137,7 +158,7 @@ class InputDiagnosticsTests(unittest.TestCase):
         path = Path(fixtures.name) / "missing-tool.p7m"
         path.write_bytes(signed(b"<r/>"))
         with patch.object(fatturapa_parser, "_find_openssl_bin", return_value=None):
-            self.problem("P7M_OPENSSL_MISSING", fatturapa_parser._extract_xml_from_p7m, path)
+            self.assertEqual(fatturapa_parser._extract_xml_from_p7m(path), b"<r/>")
         with patch.object(inputs.subprocess, "run", side_effect=PermissionError("/private/path")):
             self.problem("P7M_OPENSSL_NOT_EXECUTABLE", inputs.verify_envelope, b"0", "DER", "openssl")
         with patch.object(inputs.subprocess, "run", side_effect=subprocess.TimeoutExpired("openssl", 30)):
@@ -159,6 +180,33 @@ class InputDiagnosticsTests(unittest.TestCase):
 
 
 class ImportDiagnosticsIntegrationTests(ImportTestCase):
+    def test_operator_summary_and_open_files_follow_identical_reuploads(self):
+        from app.services.import_history_service import open_imports
+        client = self.app.test_client()
+        xml = invoice()
+
+        def upload_batch(name):
+            return client.post("/import/run", data={"files": [
+                (io.BytesIO(xml), name), (io.BytesIO(b"<broken>"), "invalido.xml")]},
+                headers={"Accept": "application/json"}).get_json()
+
+        first = upload_batch("prima.xml")
+        second = upload_batch("copia.xml")
+        self.assertEqual((first["imported"], second["skipped"], Document.query.count()), (1, 1, 1))
+        self.assertIn("File non registrati: 1", second["operator_message"])
+        self.assertEqual(len(open_imports()), 1)
+        page = client.get("/import/history?outcome=open")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"File da gestire (1)", page.data)
+        self.assertIn(second["batch_id"].encode(), page.data)
+        self.assertNotIn(first["batch_id"].encode(), page.data)
+        with patch.object(import_service, "parse_invoice_xml", side_effect=TimeoutError):
+            import_service.run_import_files([self.upload(invoice(("B/2",)), "altra.xml")])
+        self.assertEqual(len(open_imports()), 2)
+        import_service.run_import_files([self.upload(invoice(("B/2",)), "rinominata.xml")])
+        self.assertEqual(len(open_imports()), 1)
+        self.assertEqual(Document.query.count(), 2)
+
     @unittest.skipUnless(os.environ.get("HVA2L_TEST_FILE"), "Collaudo locale con originale esterno")
     def test_real_hva2l_preview(self):
         import hashlib
@@ -176,14 +224,39 @@ class ImportDiagnosticsIntegrationTests(ImportTestCase):
             "csrf_token": token, "invoice": (io.BytesIO(data), "HVA2L.p7m")})
         self.assertEqual(response.status_code, 200)
         self.assertTrue(b"Esiti discordanti" in response.data)
-        self.assertTrue(inputs.SECONDARY_ENGINE.encode() in response.data)
+        self.assertTrue(b"Bouncy Castle" in response.data)
         checks = []
         docs = preview_invoice(data, checks)
-        self.assertEqual(checks, [("not_verified", "verified")])
+        self.assertEqual(checks[0]["bouncy_castle_status"], "verified")
+        self.assertEqual(checks[0]["openssl_status"], "not_verified")
         self.assertEqual(len(docs), 1)
         doc = docs[0]
         for value in (doc["supplier"], doc["number"], doc["total"], doc["lines"][0][0]):
             self.assertTrue(value and value != "—" and escape(value).encode() in response.data)
+        self.assertEqual(Document.query.count(), 0)
+
+        self.assertEqual(self.run_file(data, "HVA2L.xml.p7m")["state"], "committed")
+        self.assertEqual(self.run_file(data, "HVA2L.xml.p7m")["state"], "duplicate")
+        self.assertEqual(Document.query.count(), 1)
+
+    def test_bouncy_castle_accepts_despite_openssl_rejection(self):
+        envelope = signed(invoice(("A/1", "A/2")))
+        with patch.object(inputs, "verify_envelope", side_effect=ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")):
+            result = self.run_file(envelope, "test.p7m")
+            self.assertEqual(result["state"], "committed")
+            self.assertEqual(result["signature_checks"][0]["openssl_status"], "not_verified")
+            self.assertEqual(self.run_file(envelope, "copy.p7m")["state"], "duplicate")
+        self.assertEqual(Document.query.count(), 2)
+
+    def test_openssl_alone_cannot_register(self):
+        envelope = signed(invoice())
+        with patch.object(inputs, "verify_bouncy_castle", return_value=("unavailable", None)):
+            result = self.run_file(envelope, "test.p7m")
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(result["error_code"], "P7M_VALIDATOR_UNAVAILABLE")
+            self.assertTrue(result["diagnosis"]["retryable"])
+        with patch.object(inputs, "verify_bouncy_castle", return_value=("not_verified", None)):
+            self.assertEqual(self.run_file(envelope, "test.p7m")["state"], "review")
         self.assertEqual(Document.query.count(), 0)
 
     def test_preview_is_read_only_and_escaped(self):
@@ -207,19 +280,16 @@ class ImportDiagnosticsIntegrationTests(ImportTestCase):
         envelope = signed(xml)
         self.assertEqual(preview(envelope).status_code, 200)
         with patch.object(inputs, "verify_envelope", side_effect=ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")):
-            with patch.object(inputs, "verify_secondary", return_value=("verified", xml)):
+            with patch.object(inputs, "verify_bouncy_castle", return_value=("verified", xml)):
                 page = preview(envelope)
                 self.assertIn(b"Esiti discordanti", page.data)
                 self.assertIn(b"A/2", page.data)
-                result = self.run_file(envelope, "test.p7m")
-                self.assertEqual(result["state"], "review")
-                self.assertEqual(result["diagnosis"]["technical"]["secondary_status"], "verified")
-            with patch.object(inputs, "verify_secondary", return_value=("not_verified", None)):
+            with patch.object(inputs, "verify_bouncy_castle", return_value=("not_verified", None)):
                 page = preview(envelope)
                 self.assertEqual(page.status_code, 422)
                 self.assertNotIn(b"A/2", page.data)
-        with patch.object(inputs, "verify_secondary", return_value=("not_verified", None)):
-            self.assertEqual(self.run_file(envelope, "test.p7m")["state"], "review")
+        with patch.object(inputs, "verify_bouncy_castle", return_value=("not_verified", None)):
+            self.assertIn(b"Solo anteprima", preview(envelope).data)
         self.assertEqual(Document.query.count(), 0)
 
     def upload(self, content, name):

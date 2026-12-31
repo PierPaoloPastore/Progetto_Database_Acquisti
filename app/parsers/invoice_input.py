@@ -15,9 +15,8 @@ from app.import_errors import ImportProblem, classify_error
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_ENVELOPE_DEPTH = 3
 MAX_XML_NODES = 100000
-PARSER_VERSION = "invoice-input-4"
+PARSER_VERSION = "invoice-input-5"
 CMS_DIR = Path(os.environ.get("INVOICE_CMS_DIR", "/opt/invoice-cms"))
-SECONDARY_ENGINE = ".NET SignedCms" if os.name == "nt" else "Bouncy Castle"
 _AUTO_OPENSSL = object()
 
 
@@ -123,8 +122,8 @@ def verify_envelope(data, fmt, binary):
         return read_limited(output)
 
 
-def verify_secondary(data: bytes, fmt: str) -> tuple[str, bytes | None]:
-    """Seconda opinione. Nessun contenuto restituito in caso di errore."""
+def verify_bouncy_castle(data: bytes, fmt: str) -> tuple[str, bytes | None]:
+    """Verifica CMS obbligatoria. Nessun contenuto restituito in caso di errore."""
     if fmt == "PEM":
         lines = data.strip().splitlines()
         if len(lines) < 3 or lines[-1] != lines[0].replace(b"BEGIN", b"END"):
@@ -133,16 +132,11 @@ def verify_secondary(data: bytes, fmt: str) -> tuple[str, bytes | None]:
             data = base64.b64decode(b"".join(lines[1:-1]), validate=True)
         except ValueError:
             return "not_verified", None
-    if os.name == "nt":
-        command = ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-                   str(Path(__file__).with_name("verify_cms.ps1"))]
-    else:
-        command = ["java", "-Xmx192m", "-cp", f"{CMS_DIR}:{CMS_DIR}/*", "VerifyCms"]
+    command = ["java", "-Xmx192m", "-cp", f"{CMS_DIR}{os.pathsep}{CMS_DIR}/*", "VerifyCms"]
     try:
         result = subprocess.run(
             command,
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
-            env={**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"},
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unavailable", None
@@ -154,29 +148,30 @@ def verify_secondary(data: bytes, fmt: str) -> tuple[str, bytes | None]:
 
 
 def compare_envelope(data: bytes, fmt: str, binary):
-    """Confronta le stesse firme. Solo l'anteprima può usare il secondo risultato da solo."""
-    failure = None
+    """Solo l'anteprima può usare i byte di OpenSSL se Bouncy Castle fallisce."""
+    status, content = verify_bouncy_castle(data, fmt)
+    diagnostic = None
+    details = {"bouncy_castle_status": status}
     try:
-        primary = verify_envelope(data, fmt, binary)
-        status = "verified"
+        diagnostic = verify_envelope(data, fmt, binary)
+        openssl_status = "verified"
     except ImportProblem as exc:
-        primary, failure = None, exc
-        status = "not_verified" if exc.code == "P7M_SIGNATURE_VERIFICATION_FAILED" else "unavailable"
-    secondary_status, secondary = verify_secondary(data, fmt)
-    if primary is not None and secondary is not None and primary != secondary:
-        failure = ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED",
+        openssl_status = "not_verified" if exc.code == "P7M_SIGNATURE_VERIFICATION_FAILED" else "unavailable"
+        details["openssl_code"] = exc.code
+        details.update(exc.technical)
+    except OSError:
+        openssl_status = "unavailable"
+    details["openssl_status"] = openssl_status
+    failure = None
+    if status == "unavailable":
+        failure = ImportProblem("P7M_VALIDATOR_UNAVAILABLE", technical=details)
+    elif status != "verified":
+        failure = ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED", technical=details)
+    elif diagnostic is not None and content != diagnostic:
+        failure = ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED", technical=details,
                                 message="I verificatori hanno restituito contenuti diversi.")
-        primary = secondary = None
-    elif {status, secondary_status} == {"verified", "not_verified"}:
-        failure = failure or ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")
-        accepted, rejected = (("OpenSSL", SECONDARY_ENGINE) if primary is not None
-                              else (SECONDARY_ENGINE, "OpenSSL"))
-        failure.message = (f"Esiti discordanti. {accepted} conferma la firma, {rejected} non la conferma. "
-                           "Usa Anteprima di una fattura per consultare il file senza registrarlo.")
-    if failure:
-        failure.technical.update(openssl_status=status, secondary_engine=SECONDARY_ENGINE,
-                                 secondary_status=secondary_status)
-    return primary if primary is not None else secondary, (status, secondary_status), failure
+        content = diagnostic = None
+    return content if content is not None else diagnostic, details, failure
 
 
 def read_document(path, *, openssl_bin=_AUTO_OPENSSL):
@@ -187,7 +182,7 @@ def read_document(path, *, openssl_bin=_AUTO_OPENSSL):
              "method": "xml", "envelope_depth": 0, "diagnostics": []}
     binary = find_openssl() if openssl_bin is _AUTO_OPENSSL else openssl_bin
     if fmt != "XML":
-        facts.update(method="openssl-cms", openssl_version=openssl_version(binary) if binary else "missing")
+        facts.update(method="bouncy-castle-cms", openssl_version=openssl_version(binary) if binary else "missing")
     outer = fmt
     while fmt != "XML":
         if facts["envelope_depth"] >= MAX_ENVELOPE_DEPTH:
@@ -196,7 +191,8 @@ def read_document(path, *, openssl_bin=_AUTO_OPENSSL):
         facts.setdefault("signature_checks", []).append(statuses)
         if exc:
             exc.technical.update({k: facts[k] for k in ("detected_format", "method", "openssl_version", "envelope_depth") if k in facts})
-            exc.technical.update(signature_status="not_verified", certificate_status="not_checked")
+            exc.technical.update(signature_status="unavailable" if statuses["bouncy_castle_status"] == "unavailable" else "not_verified",
+                                 certificate_status="not_checked")
             raise exc
         facts["envelope_depth"] += 1
         facts["signature_status"] = "verified"

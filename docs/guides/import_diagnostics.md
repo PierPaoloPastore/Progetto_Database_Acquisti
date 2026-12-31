@@ -7,9 +7,9 @@ Aggiornamento: 31 dicembre 2026. Nessuna migrazione database.
 Il file locale indicato dall'utente è una busta DER di 6.954 byte, SHA-256
 `4ddca15c7f59700a44322f8ed38b8e2fa1bb66ce209c898722a45895dacc4cc7`.
 La verifica standard con OpenSSL 3.6.0 restituisce rc 4 e `bad signature`,
-coerente con l'esito 3.5.10 riferito dall'utente. Il nuovo codice assegna
-`P7M_SIGNATURE_VERIFICATION_FAILED`, stato **Da verificare**. La fattura non
-viene registrata. La prova non identifica l'origine dell'anomalia e non
+coerente con l'esito 3.5.10 riferito dall'utente. Con `invoice-input-5` il rifiuto di OpenSSL
+resta diagnostico. Se Bouncy Castle verifica tutte le firme, si procede
+con i controlli XML e contabili. La prova non identifica l'origine dell'anomalia e non
 verifica l'attendibilità della catena del certificato. La leggibilità con
 AssoInvoice non costituisce una verifica crittografica.
 
@@ -25,7 +25,7 @@ Il file reale viene usato esclusivamente nel collaudo locale, mai nei fixture.
 | `import_service` | Scansione cartella, lock di processo, ricevuta durevole con UUID per ogni file prima dell'elaborazione. Gli upload a gruppi aggiungono tentativi allo stesso batch. |
 | `import_log_repo.import_session` | Lock MySQL globale per database e sessione sulla stessa connessione; verifica tabelle InnoDB. Il lock viene rilasciato anche in eccezione. SQLite consentito soltanto nei test. |
 | `import_recovery_service.import_file` | Registra avvio, conserva l'originale in staging, calcola hash e coordina il singolo file. Gli errori non interrompono i file successivi. |
-| `invoice_input.read_document` | Lettura limitata; riconoscimento del contenuto; decodifica Base64 stretta; verifica CMS/PKCS#7 DER/PEM; massimo tre livelli. Timeout per ogni verifica: 30 s. |
+| `invoice_input.read_document` | Lettura limitata; riconoscimento del contenuto; decodifica Base64 stretta; verifica CMS/PKCS#7 DER/PEM; massimo tre livelli. Bouncy Castle obbligatorio (15 s), OpenSSL diagnostico (30 s). |
 | `invoice_input.validate_xml` | Parsing strict, entità esterne e rete disabilitate; DOCTYPE rifiutato; limite di complessità e dimensione. Non ripara XML. |
 | `import_metadata` | Identità fiscale e impronta di ogni corpo sui byte già verificati. Campi obbligatori assenti producono una diagnosi applicativa. |
 | `fatturapa_parser_v2` | Mapping xsdata; fallback legacy solo dopo il controllo strict per l'import contabile. Riusa i byte estratti: non ripete OpenSSL. |
@@ -136,10 +136,11 @@ finché non si implementa una verifica effettiva della catena del certificato.
 | `FILE_UNREADABLE` | input / input | temporary | sì | Il file non è leggibile. | Verificare disponibilità e permessi della sorgente. |
 | `FILE_EXTENSION_MISMATCH` | input / recognition | warning | no | L'estensione non corrisponde al contenuto riconosciuto. | Controllare il formato dell'originale; è stato usato il contenuto. |
 | `SDI_METADATA` | input / recognition | info | no | Metadato SDI riconosciuto; non contiene una fattura da registrare. | Conservare insieme alla fattura corrispondente. |
+| `P7M_VALIDATOR_UNAVAILABLE` | p7m / p7m_verify | temporary | sì | Verifica della firma temporaneamente non disponibile. | Verificare Java e i JAR, poi riprovare. |
 | `P7M_OPENSSL_MISSING` | p7m / p7m_verify | temporary | sì | OpenSSL non è disponibile. | Installare OpenSSL o verificare OPENSSL_BIN nel container. |
 | `P7M_OPENSSL_NOT_EXECUTABLE` | p7m / p7m_verify | temporary | sì | OpenSSL non può essere eseguito. | Verificare eseguibile, dipendenze e permessi. |
 | `P7M_TIMEOUT` | p7m / p7m_verify | temporary | sì | OpenSSL ha superato il tempo massimo di elaborazione. | Riprovare; se persiste, verificare il file e le risorse del server. |
-| `P7M_SIGNATURE_VERIFICATION_FAILED` | p7m / p7m_verify | review | no | OpenSSL non è riuscito a verificare la firma digitale. | Verificare l'originale e confrontarlo con una nuova copia proveniente dalla fonte ufficiale. |
+| `P7M_SIGNATURE_VERIFICATION_FAILED` | p7m / p7m_verify | review | no | La firma digitale non è stata confermata. | Verificare l'originale e confrontarlo con una nuova copia proveniente dalla fonte ufficiale. |
 | `P7M_CERTIFICATE_UNVERIFIABLE` | p7m / p7m_verify | review | no | La catena del certificato non è verificabile. | Verificare catena e autorità fidate con gli strumenti ufficiali. |
 | `P7M_ALGORITHM_UNSUPPORTED` | p7m / p7m_verify | review | no | OpenSSL segnala un algoritmo non supportato. | Verificare compatibilità del documento e versione OpenSSL senza disabilitare i controlli. |
 | `P7M_BASE64_INVALID` | p7m / p7m_extract | blocking | no | La codifica Base64 della busta non è valida. | Acquisire nuovamente l'originale senza conversioni. |
@@ -285,7 +286,7 @@ due processi indipendenti. La prova concorrente SQLite copre invece il lock nel
 singolo processo e non dimostra il comportamento dei lock MySQL tra container.
 Il lotto reale opzionale di `test_cms_cdata` rimane saltato senza `P7M_DIR`.
 
-Il collaudo locale HVA2L dell'intero flusso ha confermato `review`, codice
+Il collaudo storico HVA2L con OpenSSL obbligatorio ha confermato `review`, codice
 `P7M_SIGNATURE_VERIFICATION_FAILED`, zero documenti nel database SQLite isolato,
 originale conservato integralmente e hash della sorgente invariato. La cartella
 temporanea usata per il file reale era esterna alla repository ed è stata rimossa.
@@ -359,12 +360,12 @@ sono artefatti operativi locali: non aggiungerli al repository.
   avviare retry, e che le POST senza token CSRF siano rifiutate.
 - Controllare storico e filtro per codice; gli errori precedenti devono restare
   visibili dopo un successivo tentativo riuscito.
-- Sul caso HVA2L aspettarsi **Da verificare**, non una registrazione forzata.
+- Per HVA2L verificare in ambiente isolato la prima registrazione e il duplicato al secondo invio.
 
 ## Limiti espliciti
 
 - Nessuna verifica della catena di fiducia, revoca o validità temporale del certificato.
-- 16 MiB per file accettato, 30 s per busta, tre livelli, 100.000 nodi XML;
+- 16 MiB per file accettato, 15 s per Bouncy Castle e 30 s per OpenSSL per busta, tre livelli, 100.000 nodi XML;
   i file rifiutati per dimensione non vengono integralmente acquisiti dal server.
   Conservare l'originale presso la sorgente. Il browser rifiuta questi invii con un avviso.
 - Il limite HTTP complessivo del server/reverse proxy può essere inferiore e deve
@@ -417,7 +418,7 @@ Percorsi relativi alla radice `D:\Progetto_Database_Acquisti`:
 | JavaScript avanzamento e risultati | Entrambi gli script superati; incluso invio completo e contatore finale dei file. |
 | Sintassi dei Python modificati | Parsing della sintassi Python 3.10 superato; runtime locale dei test Python 3.13.9. |
 | Whitespace diff | `git diff --check` superato. |
-| P7M reale HVA2L | `review`, `P7M_SIGNATURE_VERIFICATION_FAILED`, zero documenti, originale integro. |
+| P7M reale HVA2L (storico con OpenSSL obbligatorio) | `review`, `P7M_SIGNATURE_VERIFICATION_FAILED`, zero documenti, originale integro. |
 | Docker/Debian e concorrenza MySQL tra processi | Non eseguiti: Docker assente e schema MySQL di test non configurato. |
 | Query diagnostiche SQL | Fornite e controllate rispetto ai modelli; non eseguite su MySQL. |
 

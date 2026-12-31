@@ -6,14 +6,19 @@
     <h1 class="h3 mt-3">Anteprima fattura</h1>
     <p class="text-break">{{ filename }} · Solo consultazione. Nessuna registrazione effettuata.</p>
     {% set labels = {'verified':'firma verificata', 'not_verified':'firma non verificata', 'unavailable':'verifica non completata'} %}
-    {% for primary, secondary in checks %}
-    <div class="alert {{ 'alert-success' if primary == secondary == 'verified' else 'alert-warning' }}">
+    {% for check in checks %}
+    <div class="alert {{ 'alert-success' if check.bouncy_castle_status == 'verified' and not error else 'alert-warning' }}">
         {% if checks|length > 1 %}Busta {{ loop.index }} · {% endif %}
-        <div><strong>OpenSSL</strong> {{ labels[primary] }}</div>
-        <div><strong>{{ secondary_engine }}</strong> {{ labels[secondary] }}</div>
-        {% if primary != secondary and 'unavailable' not in (primary, secondary) %}
-        <div><strong>Esiti discordanti. Documento da verificare.</strong> Confronta il file con l’originale della fonte ufficiale.</div>
+        <div><strong>Bouncy Castle</strong> {{ labels[check.bouncy_castle_status] }}</div>
+        {% if check.bouncy_castle_status != 'verified' and check.openssl_status == 'verified' %}
+        <div>Solo anteprima. La registrazione richiede la verifica di Bouncy Castle.</div>
         {% endif %}
+        <details><summary>Diagnostica</summary>
+            OpenSSL · {{ labels[check.openssl_status] }}
+            {% if check.bouncy_castle_status != check.openssl_status and 'unavailable' not in (check.bouncy_castle_status, check.openssl_status) %}
+            · Esiti discordanti
+            {% endif %}
+        </details>
     </div>
     {% endfor %}
     {% if checks %}<p class="text-muted">Attendibilità della catena dei certificati non controllata.</p>{% endif %}

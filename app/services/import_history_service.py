@@ -27,6 +27,29 @@ def category(state):
     return "problems"
 
 
+def open_imports():
+    """Un solo caso per originale e azienda. Il registro è dal più recente."""
+    seen = set()
+    pending = []
+    for row in registry.history_records():
+        item = registry.read_payload(row)
+        if item.get("kind") != "attempt":
+            continue
+        state = item.get("state")
+        if state not in {"committed", "duplicate", "metadata", "review", "conflict", "failed", "reconcile"}:
+            continue
+        key = (item.get("forced_entity"), item.get("file_hash") or item["attempt_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        if state in {"committed", "duplicate", "metadata"}:
+            continue
+        pending.append({"file_name": row.file_name, "date": row.created_at,
+                        "batch_id": item.get("batch_id"), "status": LABELS[state],
+                        "message": item.get("diagnosis", {}).get("message") or item.get("message")})
+    return pending
+
+
 def history_page(before=None, search="", outcome="", since=None, until=None, limit=25, error_code=""):
     groups = {}
     # shortcut: scansione JSON lineare; indicizzare i batch se il registro cresce molto.
@@ -96,6 +119,17 @@ def history_page(before=None, search="", outcome="", since=None, until=None, lim
 
 def present_summary(summary):
     """Una riga per tentativo; i corpi e i dettagli tecnici restano espandibili."""
+    if (summary.get("reconciliation_ok") and summary.get("total_files")
+            and summary.get("total_files") == summary.get("processed")
+            and not summary.get("reconcile")):
+        message = (f"Caricamento concluso. Fatture registrate: {summary['imported']}. "
+                   f"Già presenti: {summary['skipped']}.")
+        if summary.get("errors"):
+            message += (f" File non registrati: {summary['errors']}. "
+                        "I dettagli sono nello storico. Non ricaricare la cartella.")
+        if summary.get("warnings"):
+            message += f" Avvisi: {summary['warnings']}."
+        summary["operator_message"] = message
     details = summary.get("details", [])
     from sqlalchemy.exc import SQLAlchemyError
     try:

@@ -4,8 +4,8 @@ Aggiornamento: 31 dicembre 2026.
 
 ## Firma non verificata
 
-`P7M_SIGNATURE_VERIFICATION_FAILED` segnala una firma non confermata o una
-discordanza tra i motori. Il risultato è **Da verificare**. Nessun nuovo documento contabile
+`P7M_SIGNATURE_VERIFICATION_FAILED` segnala una firma non confermata da Bouncy Castle
+o contenuti diversi restituiti da due verifiche positive. Il risultato è **Da verificare**. Nessun nuovo documento contabile
 viene registrato. L'originale resta integro nello staging del tentativo.
 La leggibilità con un visualizzatore non dimostra la validità della firma.
 Confrontare l'originale con una nuova copia ottenuta dalla fonte ufficiale.
@@ -29,17 +29,18 @@ verifica positiva. Se entrambi i motori confermano la firma ma restituiscono
 contenuti diversi, anche la consultazione viene bloccata. La pagina mostra
 i valori dichiarati nel file e non esegue riconciliazioni contabili.
 
-Per l'importazione OpenSSL resta obbligatorio. Un rifiuto esplicito del
-secondo motore blocca anche una busta accettata da OpenSSL. Se il motore manca
-o supera 15 secondi, il secondo controllo risulta `unavailable` e rimane
-valido il criterio OpenSSL precedente. Ogni livello avvia un processo
-separato, con un costo aggiuntivo sui lotti numerosi.
+Per ogni livello Bouncy Castle deve confermare tutte le firme. Un rifiuto
+o un timeout di OpenSSL resta nella diagnostica del tentativo e non impedisce
+la registrazione. Se solo OpenSSL verifica, è possibile la sola anteprima.
+Se Java manca o supera 15 secondi, il tentativo è ripetibile
+(`P7M_VALIDATOR_UNAVAILABLE`). Ripristinare il verificatore prima di riprovare.
 
-Su Windows si usa SignedCms con PowerShell 7 (`pwsh` nel PATH di Flask).
-Su Linux il Dockerfile compila VerifyCms con Java 21 e controlla le impronte
-dei tre JAR di Bouncy Castle prima della compilazione. Fuori da Docker,
-`INVOICE_CMS_DIR` indica la cartella della classe compilata e dei JAR
-(predefinita `/opt/invoice-cms`). Il motore dipende dal server.
+Il Dockerfile compila VerifyCms con Java 21 e controlla le impronte dei tre
+JAR di Bouncy Castle prima della compilazione. Anche su Windows servono
+Java 21 nel PATH e `INVOICE_CMS_DIR` impostata sulla cartella di VerifyCms.class
+e dei tre JAR (in Docker `/opt/invoice-cms`). Usare le versioni e le impronte
+del Dockerfile e compilare con `javac -cp "*" -d . percorso/VerifyCms.java`
+dalla cartella dei JAR. SignedCms non partecipa più al flusso.
 
 Per aggiornare il solo servizio web dalla cartella del progetto, eseguire
 `docker compose up -d --build --no-deps web`. Aprendo una nuova anteprima P7M
@@ -50,13 +51,14 @@ su Linux deve comparire **Bouncy Castle**. I tentativi storici restano invariati
 Impostare `HVA2L_TEST_FILE` con il percorso leggibile della copia esterna.
 Eseguire `python -B -m unittest discover -s tests -p test_import_diagnostics.py -v`.
 Il test `test_real_hva2l_preview` controlla impronta, risposta HTTP, dati
-visualizzati e assenza di registrazioni in SQLite temporaneo. Senza la
+visualizzati e assenza di scritture in anteprima. Poi verifica la registrazione
+e il riconoscimento del duplicato in SQLite temporaneo. Senza la
 variabile la prova reale risulta saltata.
 
 ## Le verifiche restano distinte
 
 - Riconoscimento da byte: XML, BOM/encoding dichiarato, DER, PEM, Base64.
-- Verifica della firma CMS/PKCS#7 con OpenSSL e il secondo motore, massimo tre buste annidate.
+- Verifica della firma CMS/PKCS#7 con Bouncy Castle e diagnostica OpenSSL, massimo tre buste annidate.
 - Attendibilità del certificato: **non controllata**. `-noverify` esclude
   la verifica della catena; la verifica della firma rimane attiva.
 - XML strict: nessun DOCTYPE, entità esterne o correzione distruttiva.

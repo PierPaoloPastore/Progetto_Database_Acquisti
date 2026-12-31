@@ -141,7 +141,9 @@ def status_view(batch_id):
 @import_bp.get("/history")
 def history_view():
     from datetime import date
-    from app.services.import_history_service import history_page
+    from app.services.import_history_service import history_page, open_imports
+    if request.args.get("outcome") == "open":
+        return render_template("import/history.html", open_files=open_imports())
     before = request.args.get("before", type=int)
     file_name = request.args.get("file", "").strip()
     outcome = request.args.get("outcome", "")
@@ -177,7 +179,7 @@ def _csrf_check():
 
 @import_bp.post("/preview")
 def preview_view():
-    from app.parsers.invoice_input import MAX_FILE_BYTES, SECONDARY_ENGINE
+    from app.parsers.invoice_input import MAX_FILE_BYTES
     from app.services.invoice_preview import preview_invoice
     _csrf_check()
     upload = request.files.get("invoice")
@@ -190,7 +192,7 @@ def preview_view():
     except ImportProblem as exc:
         bodies, error = [], exc.message
     html = render_template("import/preview.html", bodies=bodies, checks=checks,
-                           filename=upload.filename, error=error, secondary_engine=SECONDARY_ENGINE)
+                           filename=upload.filename, error=error)
     return html, 422 if error else 200, {"Cache-Control": "no-store"}
 
 

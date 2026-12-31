@@ -188,7 +188,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (summaryWarnings) summaryWarnings.textContent = summary.warnings || 0;
         if (summaryErrors) summaryErrors.textContent = summary.errors;
         if (summaryNarrative) {
-            summaryNarrative.textContent = buildNarrative(summary);
+            summaryNarrative.textContent = summary.operator_message || buildNarrative(summary);
+            const technical = document.getElementById("import-technical-details");
+            if (technical) technical.open = !summary.operator_message;
             summaryNarrative.classList.remove("d-none");
             if (summary.retry_temporary_url) {
                 const retry = document.createElement("form");

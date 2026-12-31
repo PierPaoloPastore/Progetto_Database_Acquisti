@@ -286,25 +286,6 @@ def parse_invoice_xml(path: str | Path, *, validate_xsd: bool = False, logger: O
             raise
 
         if _has_empty_invoices(invoices):
-            openssl_xml = _extract_xml_from_p7m_openssl(file_path, logger=logger)
-            if openssl_xml:
-                try:
-                    openssl_invoices = _parse_xml_bytes(
-                        openssl_xml,
-                        original_file_name=file_path.name,
-                        validate_xsd=validate_xsd,
-                        logger=logger,
-                    )
-                    if not _has_empty_invoices(openssl_invoices):
-                        if logger:
-                            logger.warning(
-                                "P7M re-parsed with OpenSSL due to empty invoice content",
-                                extra={"file": file_path.name},
-                            )
-                        return openssl_invoices
-                except Exception:
-                    pass
-
             _dump_empty_p7m_xml(xml_content, file_path.name, logger=logger)
 
         return invoices
@@ -729,10 +710,6 @@ def _extract_xml_from_p7m(p7m_path: Path, *, logger: Optional[logging.Logger] = 
 
 def _find_openssl_bin(*, logger: Optional[logging.Logger] = None) -> Optional[str]:
     return find_openssl()
-
-
-def _extract_xml_from_p7m_openssl(p7m_path: Path, *, logger=None) -> bytes:
-    return _extract_xml_from_p7m(p7m_path, logger=logger)
 
 
 def _clean_xml_bytes(data: bytes) -> bytes:

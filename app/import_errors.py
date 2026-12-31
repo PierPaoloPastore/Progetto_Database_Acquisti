@@ -36,12 +36,13 @@ _codes("input", "recognition", "info", False, [
     ("SDI_METADATA", "Metadato SDI riconosciuto; non contiene una fattura da registrare.", "Conservare insieme alla fattura corrispondente."),
 ])
 _codes("p7m", "p7m_verify", "temporary", True, [
+    ("P7M_VALIDATOR_UNAVAILABLE", "Verifica della firma temporaneamente non disponibile.", "Riprovare. Se il problema persiste, contattare l’amministratore."),
     ("P7M_OPENSSL_MISSING", "OpenSSL non è disponibile.", "Installare OpenSSL o verificare OPENSSL_BIN nel container."),
     ("P7M_OPENSSL_NOT_EXECUTABLE", "OpenSSL non può essere eseguito.", "Verificare eseguibile, dipendenze e permessi."),
     ("P7M_TIMEOUT", "OpenSSL ha superato il tempo massimo di elaborazione.", "Riprovare; se persiste, verificare il file e le risorse del server."),
 ])
 _codes("p7m", "p7m_verify", "review", False, [
-    ("P7M_SIGNATURE_VERIFICATION_FAILED", "OpenSSL non è riuscito a verificare la firma digitale.", "Verificare l'originale e confrontarlo con una nuova copia proveniente dalla fonte ufficiale."),
+    ("P7M_SIGNATURE_VERIFICATION_FAILED", "La firma digitale non è stata confermata.", "Verificare l'originale e confrontarlo con una nuova copia proveniente dalla fonte ufficiale."),
     ("P7M_CERTIFICATE_UNVERIFIABLE", "La catena del certificato non è verificabile.", "Verificare catena e autorità fidate con gli strumenti ufficiali."),
     ("P7M_ALGORITHM_UNSUPPORTED", "OpenSSL segnala un algoritmo non supportato.", "Verificare compatibilità del documento e versione OpenSSL senza disabilitare i controlli."),
 ])

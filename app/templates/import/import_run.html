@@ -70,6 +70,8 @@
         </div>
         <div class="card-body">
             <div id="import-summary-narrative" class="alert alert-secondary d-none"></div>
+            <details id="import-technical-details">
+            <summary>Dettagli del caricamento e report</summary>
             <ul class="import-counts mb-3">
                 <li>File totali: <strong id="import-summary-total">0</strong></li>
                 <li class="text-success">Documenti registrati: <strong id="import-summary-imported">0</strong></li>
@@ -95,6 +97,7 @@
                     </table>
                 </div>
             </div>
+            </details>
         </div>
     </div>
 
@@ -105,8 +108,10 @@
         </div>
         <div class="card-body">
             {% if summary.narrative %}
-            <div class="alert alert-secondary">{{ summary.narrative }}</div>
+            <div class="alert alert-secondary">{{ summary.operator_message or summary.narrative }}</div>
             {% endif %}
+            <details {% if not summary.operator_message or request.args.get('batch_id') %}open{% endif %}>
+            <summary>Dettagli del caricamento e report</summary>
             <ul class="import-counts mb-3">
                 <li>File totali: <strong>{{ summary.total_files }}</strong></li>
                 <li>File elaborati: <strong>{{ summary.processed | default(0) }}</strong></li>
@@ -138,6 +143,7 @@
                 </div>
             </div>
             {% endif %}
+            </details>
         </div>
     </div>
     {% endif %}

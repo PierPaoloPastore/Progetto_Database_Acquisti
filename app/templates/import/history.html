@@ -7,6 +7,22 @@
         <div><h1>Storico importazioni</h1><p class="text-muted mb-0">Un caricamento per riga. Date e orari in UTC.</p></div>
         <a class="btn btn-outline-secondary align-self-start" href="{{ url_for('import.run_view') }}">Nuova importazione</a>
     </div>
+    {% if open_files is defined %}
+    <a href="{{ url_for('import.history_view') }}">Tutti i caricamenti</a>
+    <h2 class="h4 mt-3">File da gestire ({{ open_files|length }})</h2>
+    <p>Ultimo esito per contenuto e azienda. Le copie identiche compaiono una volta sola.</p>
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead><tr><th>Ultimo tentativo (UTC)</th><th>File</th><th>Esito</th><th>Motivo</th><th></th></tr></thead>
+            <tbody>{% for item in open_files %}
+                <tr><td>{{ item.date.strftime('%d/%m/%Y %H:%M') if item.date else '—' }}</td>
+                <td class="text-break">{{ item.file_name }}</td><td>{{ item.status }}</td><td>{{ item.message }}</td>
+                <td>{% if item.batch_id %}<a href="{{ url_for('import.run_view', batch_id=item.batch_id, _anchor='import-summary-server') }}">Dettagli</a>{% endif %}</td></tr>
+            {% else %}<tr><td colspan="5">Nessun file in sospeso nel registro.</td></tr>{% endfor %}</tbody>
+        </table>
+    </div>
+    {% else %}
+    <a class="btn btn-outline-primary mb-3" href="{{ url_for('import.history_view', outcome='open') }}">File da gestire</a>
     <form method="get" class="card card-body mb-3">
         <div class="row g-2 align-items-end">
             <div class="col-md-4"><label for="history-file" class="form-label">Nome file o numero fattura</label><input id="history-file" name="file" value="{{ file_name }}" class="form-control"></div>
@@ -51,5 +67,6 @@
         </table>
     </div>
     {% if next_id %}<a class="btn btn-outline-primary mt-3" href="{{ url_for('import.history_view', before=next_id, file=file_name, outcome=outcome, since=since or '', until=until or '', code=error_code) }}">Caricamenti precedenti</a>{% endif %}
+    {% endif %}
 </div>
 {% endblock %}
