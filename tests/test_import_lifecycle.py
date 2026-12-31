@@ -158,7 +158,7 @@ class ImportLifecycleTests(ImportTestCase):
         with patch.object(recovery, "sha256", side_effect=AttributeError("private invoice data")):
             result = self.run_file()
         self.assertEqual(result["state"], "failed")
-        self.assertEqual(result["error_code"], "AttributeError")
+        self.assertEqual(result["error_code"], "IMPORT_UNEXPECTED_ERROR")
         self.assertTrue(any(frame["function"] == "import_file" for frame in result["error_trace"]))
         self.assertNotIn("private invoice data", json.dumps(result))
         self.assertEqual(Document.query.count(), 0)

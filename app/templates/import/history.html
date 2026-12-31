@@ -16,9 +16,10 @@
             <div class="col-md-2"><label for="history-since" class="form-label">Dal (UTC)</label><input id="history-since" type="date" name="since" value="{{ since or '' }}" class="form-control"></div>
             <div class="col-md-2"><label for="history-until" class="form-label">Al (UTC)</label><input id="history-until" type="date" name="until" value="{{ until or '' }}" class="form-control"></div>
             <div class="col-md-2 d-flex gap-2"><button class="btn btn-primary">Filtra</button><a class="btn btn-outline-secondary" href="{{ url_for('import.history_view') }}">Azzera</a></div>
+            <div class="col-md-6"><label for="history-code" class="form-label">Codice diagnostico</label><select id="history-code" name="code" class="form-select"><option value="">Tutti i codici</option>{% for code in error_codes %}<option value="{{ code }}" {{ 'selected' if error_code == code }}>{{ code }}</option>{% endfor %}</select></div>
         </div>
     </form>
-    <p class="small text-muted">I filtri selezionano i caricamenti; i conteggi comprendono tutti i loro file. Le registrazioni storiche senza caricamento identificabile restano separate. I file mai iniziati non sono conteggiati.</p>
+    <p class="small text-muted">I filtri selezionano i caricamenti; i conteggi comprendono tutti i loro file. I nuovi batch includono anche metadati e file ricevuti ma non ancora elaborati. Lo storico precedente conserva i conteggi disponibili.</p>
     <div class="table-responsive import-scroll">
         <table class="table table-hover align-middle">
             <thead><tr><th>Caricamento (UTC)</th><th>File con tentativo</th><th>Registrate</th><th>Già presenti</th><th>Da controllare</th><th>Dettaglio</th></tr></thead>
@@ -35,6 +36,7 @@
                         {% if entry.errors %}<div class="text-danger fw-bold">{{ entry.errors }} errori / conflitti</div>{% endif %}
                         {% if entry.warnings %}<div class="text-warning-emphasis">{{ entry.warnings }} avvisi</div>{% endif %}
                         {% if entry.pending %}<div>{{ entry.pending }} esiti non confermati</div>{% endif %}
+                        {% if entry.metadata %}<div>{{ entry.metadata }} metadati riconosciuti</div>{% endif %}
                         {% if not (entry.errors or entry.warnings or entry.pending) %}<span class="text-success">Nessun problema segnalato</span>{% endif %}
                     </td>
                     <td>
@@ -48,6 +50,6 @@
             </tbody>
         </table>
     </div>
-    {% if next_id %}<a class="btn btn-outline-primary mt-3" href="{{ url_for('import.history_view', before=next_id, file=file_name, outcome=outcome, since=since or '', until=until or '') }}">Caricamenti precedenti</a>{% endif %}
+    {% if next_id %}<a class="btn btn-outline-primary mt-3" href="{{ url_for('import.history_view', before=next_id, file=file_name, outcome=outcome, since=since or '', until=until or '', code=error_code) }}">Caricamenti precedenti</a>{% endif %}
 </div>
 {% endblock %}

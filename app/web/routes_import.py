@@ -21,6 +21,11 @@ from flask import (
 )
 from pathlib import Path
 from uuid import UUID, uuid4
+import hmac
+import secrets
+from flask import current_app, g, session
+from app.import_errors import ERRORS, ImportProblem
+from app.repositories import import_log_repo as registry
 from app.services.import_recovery_service import batch_summary, diagnostic_root
 
 from app.services import run_import, run_import_files
@@ -47,6 +52,7 @@ def run_view():
     from flask import session  # import locale per evitare problemi in contesti non-WSGI
 
     if request.method == "GET":
+        session.setdefault("import_csrf", secrets.token_urlsafe(32))
         last_batch = request.args.get("batch_id") or session.get("last_import_batch")
         if last_batch:
             try:
@@ -59,6 +65,7 @@ def run_view():
             "import/import_run.html",
             server_folder=last_folder or "",
             summary=last_summary,
+            import_csrf=session["import_csrf"],
         )
 
     try:
@@ -101,6 +108,14 @@ def run_view():
 
 @import_bp.get("/report")
 def report_view():
+    report_name = request.args.get("name", "")
+    if report_name:
+        if Path(report_name).name != report_name or not report_name.startswith("import_report_") or not report_name.endswith(".csv"):
+            abort(404)
+        candidate = (diagnostic_root() / "reports" / report_name).resolve()
+        if not candidate.is_file() or candidate.parent != (diagnostic_root() / "reports").resolve():
+            abort(404)
+        return send_file(candidate, mimetype="text/csv", as_attachment=True, download_name=candidate.name)
     path_value = (request.args.get("path") or "").strip()
     if not path_value:
         abort(404)
@@ -130,6 +145,9 @@ def history_view():
     before = request.args.get("before", type=int)
     file_name = request.args.get("file", "").strip()
     outcome = request.args.get("outcome", "")
+    error_code = request.args.get("code", "").strip()
+    if error_code and error_code not in ERRORS:
+        abort(400)
     if outcome not in {"", "problems", "warnings", "pending"}:
         abort(400)
     try:
@@ -139,13 +157,99 @@ def history_view():
         abort(400)
     if since and until and since > until:
         abort(400)
-    entries, next_id = history_page(before, file_name, outcome, since, until)
+    entries, next_id = history_page(before, file_name, outcome, since, until, error_code=error_code)
     return render_template("import/history.html", entries=entries, file_name=file_name,
-                           outcome=outcome, since=since, until=until, next_id=next_id)
+                           outcome=outcome, since=since, until=until, next_id=next_id,
+                           error_code=error_code, error_codes=sorted(ERRORS))
+
+
+def _authorized(action, payload):
+    # Lo stub admin non costituisce un'autenticazione. L'app ospite deve autorizzare.
+    authorizer = current_app.config.get("IMPORT_AUTHORIZER")
+    return bool(callable(authorizer) and authorizer(getattr(g, "current_user", None), action, payload))
+
+
+def _csrf_check():
+    expected = session.get("import_csrf", "")
+    if not expected or not hmac.compare_digest(expected.encode(), request.form.get("csrf_token", "").encode()):
+        abort(403)
+
+
+@import_bp.get("/original/<uuid:attempt_id>")
+def original_view(attempt_id):
+    from app.services.import_recovery_service import original_for_attempt
+    payload = registry.load_attempt(str(attempt_id))
+    if not payload or not _authorized("original", payload):
+        abort(403)
+    try:
+        payload, path = original_for_attempt(str(attempt_id))
+    except (OSError, ValueError):
+        abort(404)
+    response = send_file(path, as_attachment=request.args.get("download") != "0",
+                         mimetype="application/octet-stream", download_name=payload["file_name"])
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@import_bp.post("/retry/<uuid:attempt_id>")
+def retry_view(attempt_id):
+    from app.services.import_recovery_service import retry_attempt
+    _csrf_check()
+    payload = registry.load_attempt(str(attempt_id))
+    if not payload or not _authorized("retry", payload):
+        abort(403)
+    try:
+        summary = retry_attempt(str(attempt_id))
+    except (OSError, ValueError, ImportProblem):
+        flash("Il tentativo non è ripetibile: verificare originale, hash ed esito del commit.", "warning")
+        return redirect(url_for("import.run_view", batch_id=payload["batch_id"]))
+    session["last_import_batch"] = summary["batch_id"]
+    return redirect(url_for("import.run_view", batch_id=summary["batch_id"]))
+
+
+@import_bp.post("/retry-temporary/<uuid:batch_id>")
+def retry_temporary_view(batch_id):
+    from app.services.import_recovery_service import retry_temporary_errors
+    _csrf_check()
+    from app.extensions import db
+    from sqlalchemy.orm import Session
+    with Session(db.engine) as db_session:
+        attempts = registry.batch_attempts(db_session, str(batch_id))
+    if not attempts or not all(_authorized("retry", p) for p in attempts):
+        abort(403)
+    try:
+        summary = retry_temporary_errors(str(batch_id))
+    except (OSError, ValueError, ImportProblem):
+        flash("Ripetizione interrotta: consultare gli esiti prima di riprovare.", "warning")
+        return redirect(url_for("import.run_view", batch_id=batch_id))
+    return redirect(url_for("import.run_view", batch_id=summary["batch_id"]))
 
 def _with_links(summary):
     from app.services.import_history_service import present_summary
+    payloads = {}
+    summary.pop("folder", None)
+    paths = summary.get("report_paths") or ([summary["report_path"]] if summary.get("report_path") else [])
+    summary["report_paths"] = [Path(p).name for p in paths]
+    summary.pop("report_path", None)
     for detail in summary.get("details", []):
         if detail.get("invoice_id"):
             detail["document_url"] = url_for("documents.detail_view", document_id=detail["invoice_id"])
+        attempt = detail.get("attempt_id")
+        if attempt:
+            if attempt not in payloads:
+                from sqlalchemy.exc import SQLAlchemyError
+                try:
+                    payloads[attempt] = registry.load_attempt(attempt)
+                except SQLAlchemyError:
+                    payloads[attempt] = {}
+            payload = payloads[attempt]
+            if payload.get("staged_path") and _authorized("original", payload):
+                detail["original_url"] = url_for("import.original_view", attempt_id=attempt)
+            if payload.get("staged_path") and payload.get("state") not in {"started", "not_processed", "reconcile"} and _authorized("retry", payload):
+                detail["retry_url"] = url_for("import.retry_view", attempt_id=attempt)
+                detail["csrf_token"] = session.get("import_csrf", "")
+    if summary.get("temporary_files") and payloads and all(_authorized("retry", p) for p in payloads.values()):
+        summary["retry_temporary_url"] = url_for("import.retry_temporary_view", batch_id=summary["batch_id"])
+        summary["csrf_token"] = session.get("import_csrf", "")
     return present_summary(summary)

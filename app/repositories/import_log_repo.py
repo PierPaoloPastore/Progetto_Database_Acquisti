@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.extensions import db
 from app.models import Document, ImportLog
+from app.import_errors import ImportProblem
 
 
 def get_import_log_by_id(log_id: int) -> Optional[ImportLog]:
@@ -159,6 +160,36 @@ def batch_attempts(session, batch_id):
             and payload.get("batch_id") == batch_id]
 
 
+def batch_record(session, batch_id):
+    return session.query(ImportLog).filter_by(
+        import_source=f"batch:{batch_id}", document_id=None,
+    ).order_by(ImportLog.id).first()
+
+
+def register_batch(session, batch_id, entries):
+    """Ricevuta durevole prima di iniziare i file, anche per gli upload a gruppi."""
+    import json
+    row = batch_record(session, batch_id)
+    payload = read_payload(row) if row else {
+        "version": 1, "kind": "batch", "batch_id": batch_id, "received_attempts": [],
+    }
+    payload["received_attempts"].extend(item["attempt_id"] for item in entries)
+    if row is None:
+        row = create_import_log(session=session, file_name="Batch", import_source=f"batch:{batch_id}", status="batch")
+    row.message = json.dumps(payload)
+    for item in entries:
+        create_import_log(session=session, file_name=item["file_name"][:255],
+                          import_source="attempt:" + item["attempt_id"], status="queued",
+                          message=json.dumps(item))
+
+
+def load_attempt(attempt_id):
+    from sqlalchemy.orm import Session
+    with Session(db.engine) as session:
+        row = attempt_log(session, attempt_id)
+        return read_payload(row) if row else {}
+
+
 def pending_attempt_ids(session):
     rows = session.query(ImportLog).filter(
         ImportLog.import_source.like("attempt:%"), ImportLog.status == "warning",
@@ -184,7 +215,7 @@ def import_session():
                 locked = connection.execute(text("SELECT GET_LOCK(:name, 10)"), {"name": lock_name}).scalar() == 1
                 connection.commit()
                 if not locked:
-                    raise TimeoutError("Importazione occupata; riprovare")
+                    raise ImportProblem("IMPORT_BUSY")
                 engines = dict(connection.execute(text(
                     "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
                 )).all())

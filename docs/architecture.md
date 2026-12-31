@@ -1,4 +1,4 @@
-Last updated: 2026-10-02
+Last updated: 2026-12-31
 
 # Architecture
 
@@ -214,6 +214,16 @@ I repository incapsulano le query SQLAlchemy e centralizzano la logica di access
 
 ### 6. Parsing Layer
 
+- `app/parsers/invoice_input.py`: lettura limitata XML/DER/PEM/Base64, verifica
+  CMS/PKCS#7 standard, buste annidate limitate, XML strict senza entità esterne.
+  L'import contabile verifica una sola volta e riusa gli stessi byte per i DTO,
+  l'identità fiscale e l'intestazione. Nessuna riparazione dei dati firmati.
+- `app/import_errors.py`: catalogo stabile di diagnosi pubbliche tipizzate.
+- `import_logs.message`: protocollo JSON v1 esteso con diagnosi e ricevuta batch
+  (`kind=batch`); nessuna modifica alle colonne. Originali e recovery restano
+  nello staging persistente. Vedere [diagnosi import](guides/import_diagnostics.md).
+
+
 - `app/parsers/fatturapa_parser_v2.py`
   - Parser principale basato su **xsdata** con classi generate in `app/parsers/xsd_generated`.
   - Converte XML/P7M in DTO compatibili con i servizi.
@@ -227,6 +237,9 @@ I repository incapsulano le query SQLAlchemy e centralizzano la logica di access
     - fallback encoding (cp1252/latin-1),
     - `recover=True` solo come ultima spiaggia.
   - Dump diagnostici in `import_debug/` quando necessario.
+
+Le pulizie e il recovery XML dei parser storici restano percorsi di compatibilità;
+non sostituiscono la validazione strict prima della registrazione contabile.
 
 Il layer di parsing è isolato dal resto del dominio: legge XML FatturaPA e non si occupa di come i dati vengono poi salvati.
 

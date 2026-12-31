@@ -20,10 +20,7 @@ Il parser è pensato per essere:
 
 from __future__ import annotations
 
-import base64
 import tempfile
-import subprocess
-import shutil
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -31,6 +28,8 @@ from pathlib import Path
 from typing import List, Optional
 
 from lxml import etree
+from app.import_errors import ImportProblem
+from app.parsers.invoice_input import read_document, validate_xml, find_openssl
 import os
 import re
 import logging
@@ -49,11 +48,11 @@ def is_sdi_metadata(item):
     return name.lower().endswith("_metadato.xml")
 
 
-def import_metadata(path):
+def import_metadata(path, *, xml_bytes=None):
     """Identità originale e impronta conservativa, prima dei fallback contabili."""
     path = Path(path)
-    raw = _extract_xml_from_p7m(path) if path.suffix.lower() == ".p7m" else path.read_bytes()
-    root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
+    raw = read_document(path)[0] if xml_bytes is None else xml_bytes
+    root = validate_xml(raw)
     if root.getroottree().docinfo.doctype:
         raise ValueError("DOCTYPE non ammesso")
 
@@ -241,7 +240,7 @@ class FatturaPAParseError(Exception):
     """Errore generico durante il parsing di una fattura XML."""
 
 
-class P7MExtractionError(FatturaPAParseError):
+class P7MExtractionError(ImportProblem, FatturaPAParseError):
     """Errore durante l'estrazione dell'XML da un file P7M."""
 
 
@@ -721,116 +720,19 @@ def _is_p7m_file(file_path: Path) -> bool:
 
 
 def _extract_xml_from_p7m(p7m_path: Path, *, logger: Optional[logging.Logger] = None) -> bytes:
-    """Decodifica CMS senza ritagliare XML dalla busta binaria."""
-    if not _find_openssl_bin(logger=logger):
-        raise P7MExtractionError("OpenSSL assente: impossibile leggere il P7M")
-    xml = _extract_xml_from_p7m_openssl(p7m_path, logger=logger)
-    if not xml:
-        raise P7MExtractionError("Estrazione CMS fallita: controllare il P7M e OpenSSL")
-    return xml
-
-
-_OPENSSL_MISSING_LOGGED = False
+    """Verifica tutte le buste prima di restituire i byte XML originali."""
+    try:
+        return read_document(p7m_path, openssl_bin=_find_openssl_bin(logger=logger))[0]
+    except ImportProblem as exc:
+        raise P7MExtractionError(exc.code, technical=exc.technical, message=exc.message) from exc
 
 
 def _find_openssl_bin(*, logger: Optional[logging.Logger] = None) -> Optional[str]:
-    env_bin = os.environ.get("OPENSSL_BIN")
-    if env_bin and Path(env_bin).is_file():
-        return env_bin
-    openssl_bin = shutil.which("openssl")
-    if openssl_bin:
-        return openssl_bin
-    candidates = [
-        r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
-        r"C:\Program Files\OpenSSL-Win32\bin\openssl.exe",
-        r"C:\Program Files (x86)\OpenSSL-Win64\bin\openssl.exe",
-        r"C:\Program Files (x86)\OpenSSL-Win32\bin\openssl.exe",
-        r"C:\OpenSSL-Win64\bin\openssl.exe",
-        r"C:\OpenSSL-Win32\bin\openssl.exe",
-    ]
-    for candidate in candidates:
-        if Path(candidate).is_file():
-            return candidate
-    global _OPENSSL_MISSING_LOGGED
-    if logger and not _OPENSSL_MISSING_LOGGED:
-        logger.warning(
-            "OpenSSL non trovato per estrazione P7M",
-            extra={"component": "fatturapa_parser", "hint": "Installa OpenSSL o imposta OPENSSL_BIN"},
-        )
-        _OPENSSL_MISSING_LOGGED = True
-    return None
+    return find_openssl()
 
 
-def _extract_xml_from_p7m_openssl(
-    p7m_path: Path, *, logger: Optional[logging.Logger] = None
-) -> Optional[bytes]:
-    openssl_bin = _find_openssl_bin(logger=logger)
-    if not openssl_bin:
-        return None
-    attempts = []
-    last_error = None
-    for inform in ("DER", "PEM"):
-        for mode in ("cms", "smime"):
-            # Supporta anche buste DER trasferite come Base64 puro.
-            encoded = None
-            if inform == "DER" and mode == "cms":
-                raw = p7m_path.read_bytes()
-                if not raw.startswith(b"0") and not raw.lstrip().startswith(b"-----"):
-                    compact = b"".join(raw.split())
-                    try:
-                        encoded = base64.b64decode(compact + b"=" * (-len(compact) % 4), validate=True)
-                    except ValueError:
-                        pass
-            out_path = None
-            try:
-                with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tmp_out:
-                    out_path = tmp_out.name
-                cmd = [
-                    openssl_bin,
-                    mode,
-                    "-verify",
-                    "-binary",
-                    *([] if encoded is not None else ["-in", str(p7m_path)]),
-                    "-inform",
-                    inform,
-                    "-noverify",
-                    "-out",
-                    out_path,
-                ]
-                result = subprocess.run(cmd, input=encoded, capture_output=True, timeout=30)
-                attempts.append(f"{mode}:{inform}:{result.returncode}")
-                if result.returncode == 0 and Path(out_path).is_file():
-                    data = Path(out_path).read_bytes()
-                    if data:
-                        Path(out_path).unlink(missing_ok=True)
-                        if logger:
-                            logger.info(
-                                "P7M estratto con OpenSSL",
-                                extra={
-                                    "component": "fatturapa_parser",
-                                    "file": p7m_path.name,
-                                    "mode": mode,
-                                    "inform": inform,
-                                },
-                            )
-                        return data
-                last_error = (result.stderr or b"").decode(errors="replace").strip() or last_error
-            except Exception as exc:
-                last_error = str(exc)
-            finally:
-                if out_path:
-                    Path(out_path).unlink(missing_ok=True)
-    if logger and attempts:
-        logger.warning(
-            "OpenSSL non ha estratto contenuto P7M",
-            extra={
-                "component": "fatturapa_parser",
-                "file": p7m_path.name,
-                "attempts": attempts[-4:],
-                "error": last_error,
-            },
-        )
-    return None
+def _extract_xml_from_p7m_openssl(p7m_path: Path, *, logger=None) -> bytes:
+    return _extract_xml_from_p7m(p7m_path, logger=logger)
 
 
 def _clean_xml_bytes(data: bytes) -> bytes:

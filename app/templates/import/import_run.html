@@ -19,8 +19,8 @@
             <form id="import-form" method="POST" enctype="multipart/form-data">
                 <div class="mb-3">
                     <label for="files" class="form-label">Cartella da importare</label>
-                    <input type="file" class="form-control" id="files" name="files" webkitdirectory directory multiple accept=".xml,.p7m" required>
-                    <div class="form-text">Seleziona una cartella: verranno importati solo i file XML/P7M. Gli originali sul tuo PC non vengono spostati.</div>
+                    <input type="file" class="form-control" id="files" name="files" webkitdirectory directory multiple required>
+                    <div class="form-text">Ogni file ricevuto avrà un esito. XML e P7M sono riconosciuti dal contenuto; gli originali sul tuo PC restano invariati.</div>
                 </div>
                 <button type="submit" class="btn btn-primary" id="import-submit-btn">
                     <i class="bi bi-play-circle"></i> Avvia Importazione
@@ -98,13 +98,21 @@
             {% endif %}
             <ul class="import-counts mb-3">
                 <li>File totali: <strong>{{ summary.total_files }}</strong></li>
+                <li>File elaborati: <strong>{{ summary.processed | default(0) }}</strong></li>
+                <li>File riconosciuti come fatture: <strong>{{ summary.recognized_invoice_files | default(0) }}</strong></li>
+                <li>Metadati: <strong>{{ summary.metadata_files | default(0) }}</strong></li>
+                <li>Da verificare: <strong>{{ summary.review_files | default(0) }}</strong></li>
+                <li>Falliti: <strong>{{ summary.failed_files | default(0) }}</strong> (temporanei: {{ summary.temporary_files | default(0) }})</li>
+                <li>Non elaborati: <strong>{{ summary.unprocessed_files | default(0) }}</strong></li>
                 <li class="text-success">Documenti registrati: <strong>{{ summary.imported }}</strong></li>
                 <li class="text-warning-emphasis">Documenti già presenti: <strong>{{ summary.skipped }}</strong></li>
                 <li class="text-warning-emphasis">Avvisi: <strong>{{ summary.warnings or 0 }}</strong></li>
                 <li class="text-danger">Errori: <strong>{{ summary.errors }}</strong></li>
             </ul>
+            {% if summary.reconciliation_ok is defined and not summary.reconciliation_ok %}<div class="alert alert-danger">BATCH_RECONCILIATION_FAILED: i conteggi non quadrano. Consultare lo storico prima di riprovare.</div>{% endif %}
+            {% if summary.retry_temporary_url %}<form method="post" action="{{ summary.retry_temporary_url }}" class="mb-3"><input type="hidden" name="csrf_token" value="{{ import_csrf }}"><button class="btn btn-outline-primary">Riprova gli errori temporanei</button></form>{% endif %}
             {% for report_path in summary.report_paths or ([summary.report_path] if summary.report_path else []) %}
-            <a class="btn btn-sm btn-outline-secondary mb-2" href="{{ url_for('import.report_view', path=report_path) }}">Report CSV {{ loop.index }}</a>
+            <a class="btn btn-sm btn-outline-secondary mb-2" href="{{ url_for('import.report_view', name=report_path) }}">Report CSV {{ loop.index }}</a>
             {% endfor %}
 
             {% if summary.details %}

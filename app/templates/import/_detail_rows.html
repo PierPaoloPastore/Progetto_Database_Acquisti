@@ -1,13 +1,16 @@
 {% for group in summary.file_groups %}
 <tr data-category="{{ group.category }}">
     <td class="import-filename">{{ group.file_name }}</td>
-    <td><span class="badge bg-{{ group.tone }} {{ 'text-dark' if group.tone == 'warning' }}">{{ group.label }}</span></td>
+    <td><span class="badge bg-{{ group.tone }} {{ 'text-dark' if group.tone in ['warning', 'info'] }}">{{ group.label }}</span></td>
     <td>
         {% for d in group.details %}
         {% if loop.index == 2 %}<details class="mb-2"><summary>Altri esiti nello stesso file ({{ group.details|length - 1 }})</summary>{% endif %}
         <div class="mb-2">
             {% if d.document_number %}<strong>{{ d.document_number }}</strong> · Emessa il {{ d.document_date or 'N/D' }}<div>{{ d.supplier_name or '' }}</div><div class="small text-muted">Intestazione: {{ d.legal_entity_name or 'N/D' }}</div>{% endif %}
             <div>{{ d.message }}</div>
+            {% if d.consequence %}<div class="small"><strong>Conseguenza:</strong> {{ d.consequence }}</div>{% endif %}
+            {% if d.action %}<div class="small"><strong>Azione consigliata:</strong> {{ d.action }}</div>{% endif %}
+            {% if d.created_at %}<div class="small text-muted">Tentativo: {{ d.created_at }}</div>{% endif %}
             {% if d.status == 'skipped' %}<div class="small">Nessuna nuova fattura creata. Importazione precedente: <strong>{{ d.existing_imported_at or 'Data importazione non disponibile' }}</strong></div>{% endif %}
             {% if d.invoice_id %}<a href="{{ d.document_url }}">Documento #{{ d.invoice_id }}</a>{% endif %}
         </div>
@@ -17,7 +20,13 @@
             {% for d in group.details %}<div>Esito: {{ d.status_label }} · Fase: {{ d.stage or 'N/D' }}{% if d.error_type %} · Codice: {{ d.error_type }}{% endif %}</div>
             {% if d.existing_file_name %}<div>File già presente: {{ d.existing_file_name }} · Emissione: {{ d.existing_document_date or 'N/D' }}</div>{% endif %}
             {% if d.attempt_id %}<div>Tentativo: <code>{{ d.attempt_id }}</code></div>{% endif %}{% endfor %}
+            {% for d in group.details %}{% if d.technical %}<pre class="text-wrap">{{ d.technical | tojson(indent=2) }}</pre>{% endif %}
+            {% if d.signature_status %}<div>Firma: {{ d.signature_status }} · Certificato: {{ d.certificate_status }}</div>{% endif %}
+            {% if d.openssl_version %}<div>{{ d.openssl_version }}</div>{% endif %}{% endfor %}
         </details>
+        {% set first = group.details[0] %}
+        {% if first.original_url %}<a class="btn btn-sm btn-outline-secondary mt-2" href="{{ first.original_url }}">Scarica originale</a>{% endif %}
+        {% if first.retry_url %}<form method="post" action="{{ first.retry_url }}" class="d-inline"><input type="hidden" name="csrf_token" value="{{ first.csrf_token }}"><button class="btn btn-sm btn-outline-primary mt-2">Rielabora originale</button></form>{% endif %}
     </td>
 </tr>
 {% endfor %}

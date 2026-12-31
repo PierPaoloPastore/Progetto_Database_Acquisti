@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 from datetime import date, datetime
 
-from lxml import etree
 from flask import current_app
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
@@ -23,7 +22,6 @@ from app.parsers.fatturapa_parser_v2 import (
     InvoiceDTO,
     parse_invoice_xml,
 )
-from app.parsers.fatturapa_parser import _clean_xml_bytes, _extract_xml_from_p7m
 from app.services import settings_service
 
 
@@ -85,15 +83,29 @@ def _run_import_paths_locked(
     legal_entity_id: Optional[int], logger, validate_xsd: bool, batch_id=None,
 ) -> Dict:
     from uuid import uuid4
-    from app.services.import_recovery_service import import_file, summarize, recover_imports
+    from app.services.import_recovery_service import import_file, summarize, recover_imports, utcnow, save_batch_receipt
+    from app.repositories import import_log_repo as registry
     batch_id = batch_id or str(uuid4())
     recover_imports()
-    from app.parsers.fatturapa_parser import is_sdi_metadata
-    invoices = [item for item in xml_files if not is_sdi_metadata(item)]
-    payloads = [import_file(path, batch_id, import_source, archive_base, legal_entity_id)
-                for path in invoices]
+    entries = [{"version": 1, "kind": "attempt", "attempt_id": str(uuid4()),
+                "batch_id": batch_id, "state": "not_processed", "created_at": utcnow(),
+                "file_name": Path((getattr(item, "filename", None) or str(item)).replace("\\", "/")).name,
+                "details": [], "warnings": []} for item in xml_files]
+    registered = False
+    try:
+        with registry.import_session() as session:
+            registry.register_batch(session, batch_id, entries)
+            session.commit()
+            registered = True
+            save_batch_receipt(batch_id, entries)
+    except Exception:
+        if not registered:
+            # Se MySQL è offline, la ricevuta e gli originali restano recuperabili.
+            save_batch_receipt(batch_id, entries)
+    payloads = [import_file(path, batch_id, import_source, archive_base, legal_entity_id,
+                            attempt_id=entry["attempt_id"])
+                for path, entry in zip(xml_files, entries)]
     summary = summarize(payloads, batch_id)
-    summary["ignored_metadata"] = len(xml_files) - len(invoices)
     summary["folder"] = import_source
     try:
         report = _write_import_report(summary, import_source, logger)
@@ -116,7 +128,7 @@ def _normalize_tax_id(value: Optional[str]) -> Optional[str]:
     return cleaned or None
 
 
-def _extract_header_data(xml_path: Path, *, logger=None) -> Dict:
+def _extract_header_data(xml_path: Path, *, logger=None, root=None) -> Dict:
     def _first(node, xpath: str):
         result = node.xpath(xpath)
         return result[0] if result else None
@@ -128,41 +140,11 @@ def _extract_header_data(xml_path: Path, *, logger=None) -> Dict:
             return value or None
         return None
 
-    def _parse_xml_bytes(xml_bytes: bytes):
-        try:
-            parser = etree.XMLParser(recover=True)
-            return etree.fromstring(xml_bytes, parser=parser)
-        except etree.XMLSyntaxError as exc:
-            if "not proper UTF-8" in str(exc):
-                enc_attempts = [
-                    ("cp1252", "strict", False),
-                    ("latin-1", "strict", False),
-                    ("cp1252", "replace", True),
-                    ("latin-1", "replace", True),
-                ]
-                for enc, mode, use_recover in enc_attempts:
-                    try:
-                        text = xml_bytes.decode(enc, errors=mode)
-                        utf8_bytes = _clean_xml_bytes(text.encode("utf-8", errors="strict"))
-                        if use_recover:
-                            parser_recover = etree.XMLParser(recover=True)
-                            return etree.fromstring(utf8_bytes, parser=parser_recover)
-                        return etree.fromstring(utf8_bytes)
-                    except Exception:
-                        continue
-            raise
-
     header_data: Dict[str, Dict[str, Optional[str]]] = {}
 
-    try:
-        if xml_path.suffix.lower() in [".p7m"]:
-            xml_content = _extract_xml_from_p7m(xml_path, logger=logger)
-        else:
-            xml_content = xml_path.read_bytes()
-        xml_content = _clean_xml_bytes(xml_content)
-        root = _parse_xml_bytes(xml_content)
-    except Exception:
-        return header_data
+    if root is None:
+        from app.parsers.invoice_input import read_document, validate_xml
+        root = validate_xml(read_document(xml_path)[0])
 
     cc_node = _first(root, ".//*[local-name()='CessionarioCommittente']")
     if cc_node is None:
@@ -314,17 +296,25 @@ def _write_import_report(summary: Dict, import_source: str, logger) -> Optional[
         report_path = report_dir / report_name
 
         fieldnames = [
-            "file_name", "status", "stage", "error_type", "message", "invoice_id",
+            "file_name", "status", "stage", "error_type", "error_code", "message", "invoice_id",
             "document_number", "document_date", "supplier_name", "document_data_source",
             "duplicate_reason", "existing_file_name", "same_file_name",
             "existing_document_number", "existing_document_date", "legal_entity_name", "attempt_id", "batch_id",
+            "created_at", "category", "severity", "retryable", "action", "consequence",
+            "detected_format", "signature_status", "certificate_status", "duration_ms",
+            "method", "parser_version", "openssl_version", "file_hash", "technical",
         ]
         temporary = report_path.with_suffix(".csv.part")
         with temporary.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=fieldnames)
             writer.writeheader()
             for detail in details:
-                row = {key: detail.get(key) or "" for key in fieldnames}
+                import json
+                row = {key: detail.get(key, "") for key in fieldnames}
+                row["technical"] = json.dumps(row["technical"], ensure_ascii=True) if row["technical"] else ""
+                # Anche un CSV aperto in Excel non deve eseguire formule dai nomi file.
+                row = {key: "'" + value if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+                       for key, value in row.items()}
                 writer.writerow(row)
             handle.flush()
             os.fsync(handle.fileno())
@@ -338,7 +328,7 @@ def _write_import_report(summary: Dict, import_source: str, logger) -> Optional[
         if logger:
             logger.warning(
                 "Impossibile scrivere report import",
-                extra={"component": "import_service", "error": str(exc)},
+                extra={"component": "import_service", "error_type": type(exc).__name__},
             )
         return None
 
@@ -373,6 +363,6 @@ def _select_import_files(candidates: Sequence[Path]) -> List[Path]:
 def _collect_import_files(import_folder: Path) -> List[Path]:
     # WindowsPath confronta senza case: un set perderebbe file su NAS case-sensitive.
     return [path.resolve() for path in import_folder.rglob("*")
-            if path.is_file() and path.suffix.lower() in {".xml", ".p7m"}
+            if path.is_file()
             and not any(part.lower() in {"archivio", ".import-staging", ".import-diagnostics"}
                         for part in path.parts)]

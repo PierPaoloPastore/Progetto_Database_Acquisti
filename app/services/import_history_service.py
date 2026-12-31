@@ -5,6 +5,8 @@ from app.repositories import import_log_repo as registry
 
 
 LABELS = {"success": "Registrata", "committed": "Registrata",
+          "success_warning": "Importato con avvisi", "metadata": "Metadato riconosciuto",
+          "review": "Da verificare", "temporary": "Errore temporaneo", "not_processed": "Non elaborato",
           "skipped": "Già presente", "duplicate": "Già presente",
           "warning": "Avviso", "failed": "Fallito", "error": "Errore",
           "conflict": "Conflitto", "started": "Esito non confermato",
@@ -12,21 +14,25 @@ LABELS = {"success": "Registrata", "committed": "Registrata",
 
 
 def category(state):
+    if state == "metadata":
+        return "metadata"
+    if state == "not_processed":
+        return "not_processed"
     if state in {"success", "committed"}:
         return "success"
     if state in {"skipped", "duplicate"}:
         return "duplicate"
-    if state == "warning":
+    if state in {"warning", "success_warning"}:
         return "warning"
     return "problems"
 
 
-def history_page(before=None, search="", outcome="", since=None, until=None, limit=25):
+def history_page(before=None, search="", outcome="", since=None, until=None, limit=25, error_code=""):
     groups = {}
     # shortcut: scansione JSON lineare; indicizzare i batch se il registro cresce molto.
     for row in registry.history_records():
         payload = registry.read_payload(row)
-        if payload.get("kind") == "body":
+        if payload.get("kind") in {"body", "batch"}:
             continue
         batch_id = None
         try:
@@ -39,7 +45,7 @@ def history_page(before=None, search="", outcome="", since=None, until=None, lim
             "files": 0, "imported": 0, "skipped": 0, "errors": 0,
             "warnings": 0, "pending": 0, "matches": False,
             "legacy": not batch_id, "file_name": row.file_name,
-            "message": row.message if not payload else payload.get("message", ""),
+            "message": "Esito storico: consultare il documento o il registro amministrativo." if not payload else payload.get("message", ""),
             "document_id": row.document_id,
         })
         group["files"] += 1
@@ -55,15 +61,19 @@ def history_page(before=None, search="", outcome="", since=None, until=None, lim
                 group["pending"] += 1
             else:
                 group["imported" if state == "success" else "skipped"] += 1
-        elif state in {"failed", "error", "conflict"}:
+        elif state in {"failed", "error", "conflict", "review"}:
             group["errors"] += 1
+        elif state == "metadata":
+            group["metadata"] = group.get("metadata", 0) + 1
         else:
             group["pending"] += 1
         group["warnings"] += len(payload.get("warnings", [])) or int(state == "warning" and not payload)
         haystack = " ".join([row.file_name or "", row.document_number or ""]
                             + [str(d.get("document_number", "")) for d in details])
         day = row.created_at.date() if row.created_at else None
-        group["matches"] |= (search.casefold() in haystack.casefold()
+        codes = {payload.get("error_code"), payload.get("diagnosis", {}).get("code")}
+        codes.update(d.get("code") for d in payload.get("diagnostics", []))
+        group["matches"] |= (search.casefold() in haystack.casefold() and (not error_code or error_code in codes)
                              and (not since or (day and day >= since))
                              and (not until or (day and day <= until)))
     selected = []
@@ -87,7 +97,11 @@ def history_page(before=None, search="", outcome="", since=None, until=None, lim
 def present_summary(summary):
     """Una riga per tentativo; i corpi e i dettagli tecnici restano espandibili."""
     details = summary.get("details", [])
-    dates = registry.document_import_dates({d["invoice_id"] for d in details if d.get("invoice_id")})
+    from sqlalchemy.exc import SQLAlchemyError
+    try:
+        dates = registry.document_import_dates({d["invoice_id"] for d in details if d.get("invoice_id")})
+    except SQLAlchemyError:
+        dates = {}
     groups = {}
     attempt_by_file = {}
     for detail in details:
@@ -103,9 +117,14 @@ def present_summary(summary):
         groups.setdefault(key, {"file_name": detail.get("file_name", "-"), "details": []})["details"].append(detail)
     for group in groups.values():
         kinds = {category(d.get("status")) for d in group["details"]}
-        group["category"] = next(k for k in ("problems", "warning", "success", "duplicate") if k in kinds)
-        group["label"] = {"problems": "Da controllare", "warning": "Avviso", "success": "Registrata", "duplicate": "Già presente"}[group["category"]]
-        group["tone"] = {"problems": "danger", "warning": "warning", "success": "success", "duplicate": "secondary"}[group["category"]]
-    priority = {"problems": 0, "warning": 1, "success": 2, "duplicate": 3}
+        group["category"] = next(k for k in ("problems", "not_processed", "warning", "success", "duplicate", "metadata") if k in kinds)
+        states = {d.get("status") for d in group["details"]}
+        group["label"] = {"problems": "Errore bloccante", "warning": "Importato con avvisi", "success": "Importato", "duplicate": "Già presente", "metadata": "Metadato riconosciuto", "not_processed": "Non elaborato"}[group["category"]]
+        if states & {"review", "conflict", "reconcile", "started"}:
+            group["label"] = "Da verificare"
+        elif "temporary" in states:
+            group["label"] = "Errore temporaneo"
+        group["tone"] = {"problems": "danger", "warning": "warning", "success": "success", "duplicate": "secondary", "metadata": "info", "not_processed": "secondary"}[group["category"]]
+    priority = {"problems": 0, "not_processed": 1, "warning": 2, "success": 3, "duplicate": 4, "metadata": 5}
     summary["file_groups"] = sorted(groups.values(), key=lambda g: (priority[g["category"]], g["file_name"]))
     return summary

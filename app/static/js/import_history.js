@@ -7,7 +7,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const update = () => {
             const rows = Array.from(section.querySelectorAll("tbody tr[data-category]"));
             let visible = 0;
-            const counts = { all: rows.length, problems: 0, success: 0, duplicate: 0, warning: 0 };
+            const counts = { all: rows.length, problems: 0, success: 0, duplicate: 0, warning: 0, metadata: 0, not_processed: 0 };
             rows.forEach(row => {
                 counts[row.dataset.category] += 1;
                 row.hidden = (select.value !== "all" && row.dataset.category !== select.value)

@@ -35,16 +35,16 @@ class ImportReportTests(ImportTestCase):
             self.assertEqual(page.status_code, 200)
             self.assertIn("24/09/2026 07:13", page.get_data(as_text=True))
         for index in range(51):
-            db.session.add(ImportLog(file_name="page_test.xml", status="error", message=f"legacy-{index}"))
+            db.session.add(ImportLog(file_name=f"page_test_{index}.xml", status="error", message=f"legacy-{index}"))
         db.session.commit()
-        first = client.get("/import/history?file=page_test.xml").get_data(as_text=True)
-        self.assertIn("legacy-50", first)
-        self.assertNotIn("legacy-0<", first)
+        first = client.get("/import/history?file=page_test_").get_data(as_text=True)
+        self.assertIn("page_test_50.xml", first)
+        self.assertNotIn("page_test_0.xml", first)
         from app.services.import_history_service import history_page
-        _, cursor = history_page(search="page_test.xml")
-        second = client.get(f"/import/history?file=page_test.xml&before={cursor}").get_data(as_text=True)
-        self.assertIn("legacy-25", second)
-        self.assertNotIn("legacy-50", second)
+        _, cursor = history_page(search="page_test_")
+        second = client.get(f"/import/history?file=page_test_&before={cursor}").get_data(as_text=True)
+        self.assertIn("page_test_25.xml", second)
+        self.assertNotIn("page_test_50.xml", second)
         self.assertIn("Nessun import trovato", client.get("/import/history?file=nonexistent").get_data(as_text=True))
 
     def test_route_recovers_batch_without_original_browser_cookie(self):

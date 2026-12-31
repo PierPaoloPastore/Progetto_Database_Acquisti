@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app" / "parsers"))
-import fatturapa_parser as parser
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.parsers import fatturapa_parser as parser
 
 
 class CmsTests(unittest.TestCase):

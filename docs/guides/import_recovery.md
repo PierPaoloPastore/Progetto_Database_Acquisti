@@ -1,6 +1,20 @@
 # Import affidabile e recupero
 
-Aggiornamento: 28 settembre 2026. Nessuna migrazione dello schema.
+Aggiornamento: 31 dicembre 2026. Nessuna migrazione dello schema.
+
+La classificazione degli errori, la quadratura dei batch, le autorizzazioni e le
+procedure operative sono descritte in [Diagnosi import](import_diagnostics.md).
+I nuovi batch registrano una ricevuta con tutti i tentativi prima di elaborarli;
+i metadati hanno un esito persistente. Il JSON resta in versione 1 con campi
+additivi. I log storici non sono riscritti.
+
+La lettura contabile passa da `invoice_input`: contenuto riconosciuto dai byte,
+verifica CMS obbligatoria per ogni busta (massimo 3), XML strict senza DOCTYPE,
+limiti di 16 MiB e 100.000 nodi. La validazione XSD opzionale rimane un avviso.
+Una firma non verificata produce `review`, conserva l'originale nello staging
+e non crea documenti. La catena del certificato non viene controllata: lo stato
+è sempre `certificate_status=not_checked`, anche quando la firma è verificata.
+La diagnostica pubblica esclude stack trace, SQL e percorsi interni.
 
 ## Garanzie e funzionamento
 

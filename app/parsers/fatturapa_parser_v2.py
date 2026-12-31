@@ -15,6 +15,7 @@ from typing import List, Optional, Sequence
 import re
 
 from lxml import etree
+from app.parsers.invoice_input import read_document
 from xsdata.formats.dataclass.context import XmlContext
 from xsdata.formats.dataclass.parsers import XmlParser
 from xsdata.formats.dataclass.parsers.config import ParserConfig
@@ -38,7 +39,7 @@ from app.parsers.fatturapa_parser import (
 
 
 def parse_invoice_xml(
-    path: str | Path, *, validate_xsd: bool = False, logger: Optional[object] = None
+    path: str | Path, *, validate_xsd: bool = False, logger: Optional[object] = None, xml_bytes=None
 ) -> List[InvoiceDTO]:
     """
     Parsea un file XML/P7M FatturaPA usando XSD (xsdata) e restituisce i DTO.
@@ -47,19 +48,18 @@ def parse_invoice_xml(
     if not file_path.is_file():
         raise FatturaPAParseError(f"File non trovato: {file_path}")
 
-    if _is_p7m_file(file_path):
-        xml_bytes = _extract_xml_from_p7m(file_path, logger=logger)
-    else:
-        xml_bytes = file_path.read_bytes()
+    if xml_bytes is None:
+        xml_bytes, _ = read_document(file_path)
 
     try:
         root, xml_bytes = _load_xml_root(xml_bytes, file_path.name, logger=logger)
     except FatturaPAParseError as exc:
         legacy_invoices = _fallback_to_legacy_parser(
             file_path,
+            xml_bytes=xml_bytes,
             validate_xsd=validate_xsd,
             logger=logger,
-            reason=f"root_parse_error={exc}",
+            reason="root_parse_error",
         )
         if legacy_invoices is not None:
             return legacy_invoices
@@ -85,9 +85,10 @@ def parse_invoice_xml(
     except Exception as exc:
         legacy_invoices = _fallback_to_legacy_parser(
             file_path,
+            xml_bytes=xml_bytes,
             validate_xsd=validate_xsd,
             logger=logger,
-            reason=f"xsdata_error={exc}",
+            reason="xsdata_error",
         )
         if legacy_invoices is not None:
             return legacy_invoices
@@ -97,6 +98,7 @@ def parse_invoice_xml(
     if not bodies:
         legacy_invoices = _fallback_to_legacy_parser(
             file_path,
+            xml_bytes=xml_bytes,
             validate_xsd=validate_xsd,
             logger=logger,
             reason="xsdata_empty_body",
@@ -116,20 +118,21 @@ def _fallback_to_legacy_parser(
     validate_xsd: bool,
     logger: Optional[object],
     reason: str,
+    xml_bytes=None,
 ) -> Optional[List[InvoiceDTO]]:
     try:
-        invoices = legacy_parse_invoice_xml(
-            file_path,
-            validate_xsd=validate_xsd,
-            logger=logger,
-        )
+        if xml_bytes is not None:
+            from app.parsers.fatturapa_parser import _parse_xml_bytes
+            invoices = _parse_xml_bytes(xml_bytes, file_path.name, validate_xsd=validate_xsd, logger=logger)
+        else:
+            invoices = legacy_parse_invoice_xml(file_path, validate_xsd=validate_xsd, logger=logger)
     except FatturaPASkipFile:
         raise
     except Exception as exc:
         if logger:
             logger.warning(
                 "Legacy parser fallback failed",
-                extra={"file": file_path.name, "reason": reason, "error": str(exc)},
+                extra={"file": file_path.name, "reason": reason, "error_type": type(exc).__name__},
             )
         return None
 

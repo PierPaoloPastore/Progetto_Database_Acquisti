@@ -190,6 +190,16 @@ document.addEventListener("DOMContentLoaded", () => {
         if (summaryNarrative) {
             summaryNarrative.textContent = buildNarrative(summary);
             summaryNarrative.classList.remove("d-none");
+            if (summary.retry_temporary_url) {
+                const retry = document.createElement("form");
+                retry.method = "post"; retry.action = summary.retry_temporary_url;
+                const token = document.createElement("input");
+                token.type = "hidden"; token.name = "csrf_token"; token.value = summary.csrf_token;
+                const button = document.createElement("button");
+                button.className = "btn btn-sm btn-outline-primary mt-2";
+                button.textContent = "Riprova gli errori temporanei";
+                retry.appendChild(token); retry.appendChild(button); summaryNarrative.appendChild(retry);
+            }
         }
         if (summaryReport && summaryReportLink) {
             const baseUrl = summaryReportLink.getAttribute("data-report-url");
@@ -200,7 +210,7 @@ document.addEventListener("DOMContentLoaded", () => {
             paths.forEach((path, index) => {
                 const link = document.createElement("a");
                 const url = new URL(baseUrl, window.location.origin);
-                url.searchParams.set("path", path);
+                url.searchParams.set("name", path.split(/[\\/]/).pop());
                 link.href = url.toString();
                 link.textContent = `Report CSV ${index + 1} `;
                 link.className = "batch-report ms-2";
@@ -221,7 +231,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     fileCell.textContent = group.file_name;
                     const statusCell = document.createElement("td");
                     const badge = document.createElement("span");
-                    badge.className = `badge bg-${group.tone}${group.tone === "warning" ? " text-dark" : ""}`;
+                    badge.className = `badge bg-${group.tone}${["warning", "info"].includes(group.tone) ? " text-dark" : ""}`;
                     badge.textContent = group.label;
                     statusCell.appendChild(badge);
                     const info = document.createElement("td");
@@ -241,6 +251,9 @@ document.addEventListener("DOMContentLoaded", () => {
                         body.textContent = (item.document_number
                             ? `${item.document_number} · Emessa il ${item.document_date || "N/D"}\n${item.supplier_name || ""}\nIntestazione: ${item.legal_entity_name || "N/D"}\n` : "")
                             + (item.message || "")
+                            + (item.consequence ? `\nConseguenza: ${item.consequence}` : "")
+                            + (item.action ? `\nAzione consigliata: ${item.action}` : "")
+                            + (item.created_at ? `\nTentativo: ${item.created_at}` : "")
                             + (item.status === "skipped" ? `\nNessuna nuova fattura creata. Importazione precedente: ${item.existing_imported_at || "Data importazione non disponibile"}` : "");
                         if (item.document_url) {
                             const link = document.createElement("a");
@@ -254,10 +267,30 @@ document.addEventListener("DOMContentLoaded", () => {
                             + (item.error_type ? ` · Codice: ${item.error_type}` : "")
                             + (item.existing_file_name ? ` · File già presente: ${item.existing_file_name}` : "")
                             + (item.attempt_id ? ` · Tentativo: ${item.attempt_id}` : "");
+                        if (item.technical) line.textContent += ` · Diagnosi: ${JSON.stringify(item.technical)}`;
+                        if (item.signature_status) line.textContent += ` · Firma: ${item.signature_status} · Certificato: ${item.certificate_status}`;
                         technical.appendChild(line);
                     });
                     if (group.details.length > 1) info.appendChild(more);
                     info.appendChild(technical);
+                    const first = group.details[0] || {};
+                    if (first.original_url) {
+                        const original = document.createElement("a");
+                        original.href = first.original_url;
+                        original.textContent = "Scarica originale";
+                        original.className = "btn btn-sm btn-outline-secondary mt-2";
+                        info.appendChild(original);
+                    }
+                    if (first.retry_url) {
+                        const retry = document.createElement("form");
+                        retry.method = "post"; retry.action = first.retry_url;
+                        const token = document.createElement("input");
+                        token.type = "hidden"; token.name = "csrf_token"; token.value = first.csrf_token;
+                        const button = document.createElement("button");
+                        button.className = "btn btn-sm btn-outline-primary mt-2";
+                        button.textContent = "Rielabora originale";
+                        retry.appendChild(token); retry.appendChild(button); info.appendChild(retry);
+                    }
                     row.appendChild(fileCell);
                     row.appendChild(statusCell);
                     row.appendChild(info);
@@ -318,17 +351,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
                 if (stopped) return;
-                const completed = Math.max(0, data.total_files - (data.reconcile || 0));
-                const active = (data.details || []).find(item => item.status === "reconcile");
+                const completed = data.completed_files ?? Math.max(0, data.total_files - (data.reconcile || 0));
+                const total = totalFiles || data.total_files;
+                const active = (data.details || []).find(item => ["started", "reconcile"].includes(item.status));
                 const next = JSON.stringify([completed, active?.file_name, active?.stage]);
                 if (next !== signature) { changed = Date.now(); signature = next; }
                 const seconds = Math.floor((Date.now() - started) / 1000);
                 const idle = Math.floor((Date.now() - changed) / 1000);
-                status.textContent = `${completed}${totalFiles ? ` di ${totalFiles}` : ""} file con esito disponibile · ${seconds}s trascorsi.`
+                status.textContent = `${completed}${total ? ` di ${total}` : ""} file con esito disponibile · ${seconds}s trascorsi.`
                     + (active ? ` In corso o da verificare: ${active.file_name}.` : "")
                     + (idle >= 60 ? ` Nessun nuovo avanzamento da ${idle}s; il server risponde. Attendi o consulta il riepilogo, senza rilanciare l'importazione.` : "");
-                if (totalFiles) {
-                    const percent = Math.min(100, Math.round(completed / totalFiles * 100));
+                if (total) {
+                    const percent = Math.min(100, Math.round(completed / total * 100));
                     progressBar.style.width = `${percent}%`;
                     progressBar.setAttribute("aria-valuenow", percent);
                 }
@@ -378,6 +412,7 @@ document.addEventListener("DOMContentLoaded", () => {
             event.preventDefault();
             return;
         }
+        event.preventDefault();
         importSubmitting = true;
         lockSubmitButton(submitBtn, "Importazione...");
 
@@ -434,23 +469,36 @@ document.addEventListener("DOMContentLoaded", () => {
 
                 aggregate.total_files += data.total_files || batch.length;
                 aggregate.file_groups.push(...(data.file_groups || []));
-                const priority = { problems: 0, warning: 1, success: 2, duplicate: 3 };
+                const priority = { problems: 0, not_processed: 1, warning: 2, success: 3, duplicate: 4, metadata: 5 };
                 aggregate.file_groups.sort((a, b) => priority[a.category] - priority[b.category]);
                 aggregate.imported += data.imported || 0;
                 aggregate.skipped += data.skipped || 0;
                 aggregate.warnings += data.warnings || 0;
                 aggregate.errors += data.errors || 0;
+                for (const key of ["processed", "completed_files", "metadata_files", "review_files", "failed_files", "temporary_files", "unprocessed_files", "recognized_invoice_files"]) {
+                    aggregate[key] = (aggregate[key] || 0) + (data[key] || 0);
+                }
                 if (data.report_path) aggregate.report_paths.push(data.report_path);
                 if (Array.isArray(data.details)) {
                     aggregate.details = aggregate.details.concat(data.details);
                 }
             }
 
-            updateProgress(batches.length, batches.length, 0);
+            const finalUrl = new URL(`status/${batchId}`, form.action || window.location.href);
+            const finalResponse = await fetch(finalUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+            if (!finalResponse.ok) throw new Error("Riepilogo finale non disponibile");
+            const finalSummary = await finalResponse.json();
+            Object.assign(aggregate, finalSummary);
+            updateProgress(batches.length, batches.length, aggregate.total_files);
             renderSummary(aggregate, aggregate.details || []);
         } catch (error) {
+            try {
+                const statusUrl = new URL(`status/${batchId}`, form.action || window.location.href);
+                const response = await fetch(statusUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+                if (response.ok) Object.assign(aggregate, await response.json());
+            } catch (_) { /* Il collegamento persistente consente un nuovo controllo. */ }
             renderSummary(aggregate, aggregate.details || []);
-            showError(`Risposta interrotta: il batch ${batchId} potrebbe essere già registrato. Controlla il riepilogo prima di riprovare.`);
+            showError(`Risposta interrotta: il batch ${batchId} potrebbe essere già registrato. ${files.length} file selezionati; ${aggregate.total_files} risultano nel riepilogo disponibile. Controlla il batch prima di riprovare.`);
         } finally {
             stopLiveProgress();
             importSubmitting = false;
@@ -503,6 +551,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 const data = await response.json();
                 stopBusyProgress("Import cartella server completato.");
+                if (progressCount) progressCount.textContent = `${data.total_files} file`;
+                if (progressBar) progressBar.style.width = "100%";
                 renderSummary(data, data.details || []);
             } catch (error) {
                 showError("Risposta interrotta: alcuni documenti potrebbero essere registrati. Ricarica il riepilogo prima di riprovare.");

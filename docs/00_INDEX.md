@@ -10,6 +10,7 @@ Benvenuto nel centro documentazione del Gestionale Acquisti. Usa questo indice c
   - [Import affidabile e recupero](guides/import_recovery.md)
   - [Deposito XML, archivio e nomi dei file](guides/xml_storage_naming.md)
   - [Troubleshooting import P7M](guides/p7m_troubleshooting.md)
+  - [Diagnosi import, codici, collaudo e rollback](guides/import_diagnostics.md)
   - [UI Pagamenti (scroll/compattazione)](guides/payments_ui.md)
   - [Export CBI / SEPA XML](guides/cbi_export.md)
   - [Dovuto fatture XML e recupero storico](guides/invoice_due_amount.md)
