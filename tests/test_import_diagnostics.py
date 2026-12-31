@@ -42,6 +42,23 @@ def signed(data, fmt="DER", stream=False):
 
 
 class InputDiagnosticsTests(unittest.TestCase):
+    def test_comparison_requires_matching_content_and_preserves_openssl_errors(self):
+        with patch.object(inputs, "verify_envelope", return_value=b"<a/>"):
+            with patch.object(inputs, "verify_signedcms", return_value=("verified", b"<b/>")):
+                data, _, problem = inputs.compare_envelope(b"data", "DER", "openssl")
+                self.assertIsNone(data)
+                self.assertEqual(problem.code, "P7M_SIGNATURE_VERIFICATION_FAILED")
+            with patch.object(inputs, "verify_signedcms", return_value=("unavailable", None)):
+                data, statuses, problem = inputs.compare_envelope(b"data", "DER", "openssl")
+                self.assertEqual((data, statuses, problem), (b"<a/>", ("verified", "unavailable"), None))
+        with patch.object(inputs, "verify_signedcms", return_value=("verified", invoice())):
+            self.problem("P7M_OPENSSL_MISSING", self.read_without_openssl, signed(invoice()))
+
+    def read_without_openssl(self, data):
+        path = Path(fixtures.name) / "missing.p7m"
+        path.write_bytes(data)
+        return inputs.read_document(path, openssl_bin=None)
+
     def problem(self, code, function, *args, **kwargs):
         with self.assertRaises(ImportProblem) as caught:
             function(*args, **kwargs)
@@ -132,6 +149,42 @@ class InputDiagnosticsTests(unittest.TestCase):
 
 
 class ImportDiagnosticsIntegrationTests(ImportTestCase):
+    def test_preview_is_read_only_and_escaped(self):
+        client = self.app.test_client()
+        self.assertIn(b"Apri anteprima", client.get("/import/run").data)
+        with client.session_transaction() as browser:
+            token = browser["import_csrf"]
+
+        def preview(data, csrf=token):
+            return client.post("/import/preview", data={
+                "csrf_token": csrf, "invoice": (io.BytesIO(data), "test.p7m")})
+
+        xml = invoice(("A/1", "A/2")).replace(b"Prova", b"&lt;script&gt;prova&lt;/script&gt;")
+        self.assertEqual(preview(xml, "wrong").status_code, 403)
+        page = preview(xml)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.headers["Cache-Control"], "no-store")
+        for value in (b"A/1", b"A/2", b"122.00", b"&lt;script&gt;prova"):
+            self.assertIn(value, page.data)
+        self.assertEqual(preview(b"<!DOCTYPE r><r/>").status_code, 422)
+        envelope = signed(xml)
+        self.assertEqual(preview(envelope).status_code, 200)
+        with patch.object(inputs, "verify_envelope", side_effect=ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")):
+            with patch.object(inputs, "verify_signedcms", return_value=("verified", xml)):
+                page = preview(envelope)
+                self.assertIn(b"Esiti discordanti", page.data)
+                self.assertIn(b"A/2", page.data)
+                result = self.run_file(envelope, "test.p7m")
+                self.assertEqual(result["state"], "review")
+                self.assertEqual(result["diagnosis"]["technical"]["signedcms_status"], "verified")
+            with patch.object(inputs, "verify_signedcms", return_value=("not_verified", None)):
+                page = preview(envelope)
+                self.assertEqual(page.status_code, 422)
+                self.assertNotIn(b"A/2", page.data)
+        with patch.object(inputs, "verify_signedcms", return_value=("not_verified", None)):
+            self.assertEqual(self.run_file(envelope, "test.p7m")["state"], "review")
+        self.assertEqual(Document.query.count(), 0)
+
     def upload(self, content, name):
         return FileStorage(io.BytesIO(content), filename=name)
 

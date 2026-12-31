@@ -14,6 +14,17 @@
         </a>
     </div>
 
+    <details class="card p-3 mb-3">
+        <summary class="fw-semibold">Anteprima di una fattura XML o P7M</summary>
+        <form action="{{ url_for('import.preview_view') }}" method="post" enctype="multipart/form-data" class="mt-3">
+            <input type="hidden" name="csrf_token" value="{{ import_csrf }}">
+            <label for="preview-file" class="form-label">Seleziona un file da consultare senza registrarlo</label>
+            <div class="input-group">
+                <input type="file" id="preview-file" name="invoice" class="form-control" required>
+                <button class="btn btn-outline-primary">Apri anteprima</button>
+            </div>
+        </form>
+    </details>
     <div class="card mb-4">
         <div class="card-body">
             <form id="import-form" method="POST" enctype="multipart/form-data">

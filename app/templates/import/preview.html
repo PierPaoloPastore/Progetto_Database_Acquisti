@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Anteprima fattura{% endblock %}
+{% block content %}
+<main class="container py-3">
+    <a href="{{ url_for('import.run_view') }}">Torna all’importazione</a>
+    <h1 class="h3 mt-3">Anteprima fattura</h1>
+    <p class="text-break">{{ filename }} · Solo consultazione. Nessuna registrazione effettuata.</p>
+    {% set labels = {'verified':'firma verificata', 'not_verified':'firma non verificata', 'unavailable':'verifica non completata'} %}
+    {% for primary, secondary in checks %}
+    <div class="alert {{ 'alert-success' if primary == secondary == 'verified' else 'alert-warning' }}">
+        {% if checks|length > 1 %}Busta {{ loop.index }} · {% endif %}
+        <strong>OpenSSL</strong> {{ labels[primary] }} · <strong>.NET SignedCms</strong> {{ labels[secondary] }}
+        {% if primary != secondary and 'unavailable' not in (primary, secondary) %}
+        <div><strong>Esiti discordanti. Documento da verificare.</strong> Confronta il file con l’originale della fonte ufficiale.</div>
+        {% endif %}
+    </div>
+    {% endfor %}
+    {% if checks %}<p class="text-muted">Attendibilità della catena dei certificati non controllata.</p>{% endif %}
+    {% if error %}<div class="alert alert-danger">Anteprima non disponibile. {{ error }}</div>{% endif %}
+    {% for doc in bodies %}
+    <article class="card card-body mb-4">
+        <h2 class="h5">{{ doc.kind }} · N. {{ doc.number }} del {{ doc.date }}</h2>
+        <p><strong>Fornitore</strong> {{ doc.supplier }}<br><strong>Cliente</strong> {{ doc.customer }}</p>
+        <div class="table-responsive">
+            <table class="table table-sm text-end">
+                <thead><tr><th class="text-start">Descrizione</th><th>Quantità</th><th>Prezzo unitario</th><th>Importo riga</th><th>IVA %</th></tr></thead>
+                <tbody>{% for line in doc.lines %}<tr>{% for value in line %}<td class="{{ 'text-start text-break' if loop.first }}">{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+            </table>
+        </div>
+        <p class="text-end fw-bold">Totale dichiarato {{ doc.total }} {{ doc.currency }}</p>
+        {% for date, amount in doc.payments %}<div>Scadenza {{ date }} · {{ amount }} {{ doc.currency }}</div>{% endfor %}
+    </article>
+    {% endfor %}
+</main>
+{% endblock %}

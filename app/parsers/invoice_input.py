@@ -15,7 +15,7 @@ from app.import_errors import ImportProblem, classify_error
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_ENVELOPE_DEPTH = 3
 MAX_XML_NODES = 100000
-PARSER_VERSION = "invoice-input-2"
+PARSER_VERSION = "invoice-input-3"
 _AUTO_OPENSSL = object()
 
 
@@ -121,6 +121,54 @@ def verify_envelope(data, fmt, binary):
         return read_limited(output)
 
 
+def verify_signedcms(data: bytes, fmt: str) -> tuple[str, bytes | None]:
+    """Seconda opinione. Nessun contenuto restituito in caso di errore."""
+    if fmt == "PEM":
+        lines = data.strip().splitlines()
+        if len(lines) < 3 or lines[-1] != lines[0].replace(b"BEGIN", b"END"):
+            return "not_verified", None
+        try:
+            data = base64.b64decode(b"".join(lines[1:-1]), validate=True)
+        except ValueError:
+            return "not_verified", None
+    try:
+        result = subprocess.run(
+            ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+             str(Path(__file__).with_name("verify_cms.ps1"))],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+            env={**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable", None
+    if result.returncode == 2:
+        return "not_verified", None
+    if result.returncode or not 0 < len(result.stdout) <= MAX_FILE_BYTES:
+        return "unavailable", None
+    return "verified", result.stdout
+
+
+def compare_envelope(data: bytes, fmt: str, binary):
+    """Confronta le stesse firme. Solo l'anteprima può usare il secondo risultato da solo."""
+    failure = None
+    try:
+        primary = verify_envelope(data, fmt, binary)
+        status = "verified"
+    except ImportProblem as exc:
+        primary, failure = None, exc
+        status = "not_verified" if exc.code == "P7M_SIGNATURE_VERIFICATION_FAILED" else "unavailable"
+    secondary_status, secondary = verify_signedcms(data, fmt)
+    if primary is not None and secondary is not None and primary != secondary:
+        failure = ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED",
+                                message="I verificatori hanno restituito contenuti diversi.")
+        primary = secondary = None
+    elif {status, secondary_status} == {"verified", "not_verified"}:
+        failure = failure or ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")
+        failure.message = "Esiti discordanti tra OpenSSL e .NET SignedCms. Documento da verificare."
+    if failure:
+        failure.technical.update(openssl_status=status, signedcms_status=secondary_status)
+    return primary if primary is not None else secondary, (status, secondary_status), failure
+
+
 def read_document(path, *, openssl_bin=_AUTO_OPENSSL):
     data = read_limited(path)
     fmt, data = recognize(data)
@@ -134,12 +182,12 @@ def read_document(path, *, openssl_bin=_AUTO_OPENSSL):
     while fmt != "XML":
         if facts["envelope_depth"] >= MAX_ENVELOPE_DEPTH:
             raise ImportProblem("P7M_NESTING_LIMIT")
-        try:
-            data = verify_envelope(data, fmt, binary)
-        except ImportProblem as exc:
+        data, statuses, exc = compare_envelope(data, fmt, binary)
+        facts.setdefault("signature_checks", []).append(statuses)
+        if exc:
             exc.technical.update({k: facts[k] for k in ("detected_format", "method", "openssl_version", "envelope_depth") if k in facts})
             exc.technical.update(signature_status="not_verified", certificate_status="not_checked")
-            raise
+            raise exc
         facts["envelope_depth"] += 1
         facts["signature_status"] = "verified"
         fmt, data = recognize(data)
@@ -176,6 +224,47 @@ def validate_invoice_root(root):
     if any(v not in {"FPR12", "FPA12", "FSM10", "VFSM10"} for v in [version, *formats] if v):
         raise ImportProblem("FATTURAPA_VERSION_UNSUPPORTED")
     return [] if tag.namespace else [ImportProblem("XML_NAMESPACE_MISSING").diagnosis()]
+
+
+def preview_fields(root) -> list[dict]:
+    """Solo i valori dichiarati nel documento, senza calcoli contabili."""
+    header = root.find("{*}FatturaElettronicaHeader")
+    bodies = root.findall("{*}FatturaElettronicaBody")
+    if header is None or not bodies:
+        raise ImportProblem("FATTURAPA_REQUIRED_FIELD")
+
+    def field(node, name):
+        return (node.findtext("{*}" + name) or "").strip() or "—"
+
+    def party(name):
+        node = header.find("{*}" + name)
+        if node is None:
+            return "—"
+        return (node.findtext(".//{*}Denominazione") or " ".join(
+            node.findtext(".//{*}" + tag) or "" for tag in ("Nome", "Cognome")
+        ).strip() or "—")
+
+    supplier, customer = party("CedentePrestatore"), party("CessionarioCommittente")
+    result = []
+    for body in bodies:
+        general = body.find("{*}DatiGenerali/{*}DatiGeneraliDocumento")
+        if general is None:
+            raise ImportProblem("FATTURAPA_REQUIRED_FIELD")
+        lines = body.findall("{*}DatiBeniServizi/{*}DettaglioLinee")
+        if not lines:
+            lines = body.findall("{*}DatiBeniServizi")
+        result.append(dict(
+            supplier=supplier, customer=customer, number=field(general, "Numero"),
+            date=field(general, "Data"), kind=field(general, "TipoDocumento"),
+            total=field(general, "ImportoTotaleDocumento"), currency=field(general, "Divisa"),
+            lines=[(field(line, "Descrizione"), field(line, "Quantita"),
+                    field(line, "PrezzoUnitario"), field(line, "PrezzoTotale")
+                    if line.find("{*}PrezzoTotale") is not None else field(line, "Importo"),
+                    field(line, "AliquotaIVA")) for line in lines],
+            payments=[(field(item, "DataScadenzaPagamento"), field(item, "ImportoPagamento"))
+                      for item in body.findall("{*}DatiPagamento/{*}DettaglioPagamento")],
+        ))
+    return result
 
 
 def validate_xsd(root):
