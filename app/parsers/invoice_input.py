@@ -15,7 +15,9 @@ from app.import_errors import ImportProblem, classify_error
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_ENVELOPE_DEPTH = 3
 MAX_XML_NODES = 100000
-PARSER_VERSION = "invoice-input-3"
+PARSER_VERSION = "invoice-input-4"
+CMS_DIR = Path(os.environ.get("INVOICE_CMS_DIR", "/opt/invoice-cms"))
+SECONDARY_ENGINE = ".NET SignedCms" if os.name == "nt" else "Bouncy Castle"
 _AUTO_OPENSSL = object()
 
 
@@ -121,7 +123,7 @@ def verify_envelope(data, fmt, binary):
         return read_limited(output)
 
 
-def verify_signedcms(data: bytes, fmt: str) -> tuple[str, bytes | None]:
+def verify_secondary(data: bytes, fmt: str) -> tuple[str, bytes | None]:
     """Seconda opinione. Nessun contenuto restituito in caso di errore."""
     if fmt == "PEM":
         lines = data.strip().splitlines()
@@ -131,10 +133,14 @@ def verify_signedcms(data: bytes, fmt: str) -> tuple[str, bytes | None]:
             data = base64.b64decode(b"".join(lines[1:-1]), validate=True)
         except ValueError:
             return "not_verified", None
+    if os.name == "nt":
+        command = ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                   str(Path(__file__).with_name("verify_cms.ps1"))]
+    else:
+        command = ["java", "-Xmx192m", "-cp", f"{CMS_DIR}:{CMS_DIR}/*", "VerifyCms"]
     try:
         result = subprocess.run(
-            ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-             str(Path(__file__).with_name("verify_cms.ps1"))],
+            command,
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
             env={**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"},
         )
@@ -156,16 +162,20 @@ def compare_envelope(data: bytes, fmt: str, binary):
     except ImportProblem as exc:
         primary, failure = None, exc
         status = "not_verified" if exc.code == "P7M_SIGNATURE_VERIFICATION_FAILED" else "unavailable"
-    secondary_status, secondary = verify_signedcms(data, fmt)
+    secondary_status, secondary = verify_secondary(data, fmt)
     if primary is not None and secondary is not None and primary != secondary:
         failure = ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED",
                                 message="I verificatori hanno restituito contenuti diversi.")
         primary = secondary = None
     elif {status, secondary_status} == {"verified", "not_verified"}:
         failure = failure or ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")
-        failure.message = "Esiti discordanti tra OpenSSL e .NET SignedCms. Documento da verificare."
+        accepted, rejected = (("OpenSSL", SECONDARY_ENGINE) if primary is not None
+                              else (SECONDARY_ENGINE, "OpenSSL"))
+        failure.message = (f"Esiti discordanti. {accepted} conferma la firma, {rejected} non la conferma. "
+                           "Usa Anteprima di una fattura per consultare il file senza registrarlo.")
     if failure:
-        failure.technical.update(openssl_status=status, signedcms_status=secondary_status)
+        failure.technical.update(openssl_status=status, secondary_engine=SECONDARY_ENGINE,
+                                 secondary_status=secondary_status)
     return primary if primary is not None else secondary, (status, secondary_status), failure
 
 

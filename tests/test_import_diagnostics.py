@@ -3,6 +3,7 @@ import base64
 import csv
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -42,16 +43,25 @@ def signed(data, fmt="DER", stream=False):
 
 
 class InputDiagnosticsTests(unittest.TestCase):
+    @unittest.skipUnless(inputs.SECONDARY_ENGINE == "Bouncy Castle" and
+                         (inputs.CMS_DIR / "VerifyCms.class").is_file(), "Richiede il verificatore Java")
+    def test_bouncy_castle_valid_and_tampered(self):
+        xml = invoice()
+        for fmt in ("DER", "PEM"):
+            self.assertEqual(inputs.verify_secondary(signed(xml, fmt), fmt), ("verified", xml))
+        invalid = signed(xml).replace(b"Prova", b"Falsa", 1)
+        self.assertEqual(inputs.verify_secondary(invalid, "DER"), ("not_verified", None))
+
     def test_comparison_requires_matching_content_and_preserves_openssl_errors(self):
         with patch.object(inputs, "verify_envelope", return_value=b"<a/>"):
-            with patch.object(inputs, "verify_signedcms", return_value=("verified", b"<b/>")):
+            with patch.object(inputs, "verify_secondary", return_value=("verified", b"<b/>")):
                 data, _, problem = inputs.compare_envelope(b"data", "DER", "openssl")
                 self.assertIsNone(data)
                 self.assertEqual(problem.code, "P7M_SIGNATURE_VERIFICATION_FAILED")
-            with patch.object(inputs, "verify_signedcms", return_value=("unavailable", None)):
+            with patch.object(inputs, "verify_secondary", return_value=("unavailable", None)):
                 data, statuses, problem = inputs.compare_envelope(b"data", "DER", "openssl")
                 self.assertEqual((data, statuses, problem), (b"<a/>", ("verified", "unavailable"), None))
-        with patch.object(inputs, "verify_signedcms", return_value=("verified", invoice())):
+        with patch.object(inputs, "verify_secondary", return_value=("verified", invoice())):
             self.problem("P7M_OPENSSL_MISSING", self.read_without_openssl, signed(invoice()))
 
     def read_without_openssl(self, data):
@@ -149,6 +159,33 @@ class InputDiagnosticsTests(unittest.TestCase):
 
 
 class ImportDiagnosticsIntegrationTests(ImportTestCase):
+    @unittest.skipUnless(os.environ.get("HVA2L_TEST_FILE"), "Collaudo locale con originale esterno")
+    def test_real_hva2l_preview(self):
+        import hashlib
+        from markupsafe import escape
+        from app.services.invoice_preview import preview_invoice
+
+        data = inputs.read_limited(os.environ["HVA2L_TEST_FILE"])
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "4ddca15c7f59700a44322f8ed38b8e2fa1bb66ce209c898722a45895dacc4cc7")
+        client = self.app.test_client()
+        client.get("/import/run")
+        with client.session_transaction() as browser:
+            token = browser["import_csrf"]
+        response = client.post("/import/preview", data={
+            "csrf_token": token, "invoice": (io.BytesIO(data), "HVA2L.p7m")})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(b"Esiti discordanti" in response.data)
+        self.assertTrue(inputs.SECONDARY_ENGINE.encode() in response.data)
+        checks = []
+        docs = preview_invoice(data, checks)
+        self.assertEqual(checks, [("not_verified", "verified")])
+        self.assertEqual(len(docs), 1)
+        doc = docs[0]
+        for value in (doc["supplier"], doc["number"], doc["total"], doc["lines"][0][0]):
+            self.assertTrue(value and value != "—" and escape(value).encode() in response.data)
+        self.assertEqual(Document.query.count(), 0)
+
     def test_preview_is_read_only_and_escaped(self):
         client = self.app.test_client()
         self.assertIn(b"Apri anteprima", client.get("/import/run").data)
@@ -170,18 +207,18 @@ class ImportDiagnosticsIntegrationTests(ImportTestCase):
         envelope = signed(xml)
         self.assertEqual(preview(envelope).status_code, 200)
         with patch.object(inputs, "verify_envelope", side_effect=ImportProblem("P7M_SIGNATURE_VERIFICATION_FAILED")):
-            with patch.object(inputs, "verify_signedcms", return_value=("verified", xml)):
+            with patch.object(inputs, "verify_secondary", return_value=("verified", xml)):
                 page = preview(envelope)
                 self.assertIn(b"Esiti discordanti", page.data)
                 self.assertIn(b"A/2", page.data)
                 result = self.run_file(envelope, "test.p7m")
                 self.assertEqual(result["state"], "review")
-                self.assertEqual(result["diagnosis"]["technical"]["signedcms_status"], "verified")
-            with patch.object(inputs, "verify_signedcms", return_value=("not_verified", None)):
+                self.assertEqual(result["diagnosis"]["technical"]["secondary_status"], "verified")
+            with patch.object(inputs, "verify_secondary", return_value=("not_verified", None)):
                 page = preview(envelope)
                 self.assertEqual(page.status_code, 422)
                 self.assertNotIn(b"A/2", page.data)
-        with patch.object(inputs, "verify_signedcms", return_value=("not_verified", None)):
+        with patch.object(inputs, "verify_secondary", return_value=("not_verified", None)):
             self.assertEqual(self.run_file(envelope, "test.p7m")["state"], "review")
         self.assertEqual(Document.query.count(), 0)
 

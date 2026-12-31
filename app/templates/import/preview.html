@@ -9,7 +9,8 @@
     {% for primary, secondary in checks %}
     <div class="alert {{ 'alert-success' if primary == secondary == 'verified' else 'alert-warning' }}">
         {% if checks|length > 1 %}Busta {{ loop.index }} · {% endif %}
-        <strong>OpenSSL</strong> {{ labels[primary] }} · <strong>.NET SignedCms</strong> {{ labels[secondary] }}
+        <div><strong>OpenSSL</strong> {{ labels[primary] }}</div>
+        <div><strong>{{ secondary_engine }}</strong> {{ labels[secondary] }}</div>
         {% if primary != secondary and 'unavailable' not in (primary, secondary) %}
         <div><strong>Esiti discordanti. Documento da verificare.</strong> Confronta il file con l’originale della fonte ufficiale.</div>
         {% endif %}

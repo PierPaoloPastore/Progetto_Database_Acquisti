@@ -177,7 +177,7 @@ def _csrf_check():
 
 @import_bp.post("/preview")
 def preview_view():
-    from app.parsers.invoice_input import MAX_FILE_BYTES
+    from app.parsers.invoice_input import MAX_FILE_BYTES, SECONDARY_ENGINE
     from app.services.invoice_preview import preview_invoice
     _csrf_check()
     upload = request.files.get("invoice")
@@ -190,7 +190,7 @@ def preview_view():
     except ImportProblem as exc:
         bodies, error = [], exc.message
     html = render_template("import/preview.html", bodies=bodies, checks=checks,
-                           filename=upload.filename, error=error)
+                           filename=upload.filename, error=error, secondary_engine=SECONDARY_ENGINE)
     return html, 422 if error else 200, {"Cache-Control": "no-store"}
 
 

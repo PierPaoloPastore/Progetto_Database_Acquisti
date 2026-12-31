@@ -15,8 +15,10 @@ Il caso locale HVA2L del 31/12/2026 è una busta DER di 6.954 byte:
 OpenSSL 3.6.0 restituisce `bad signature` (rc 4), coerente con la prova
 3.5.10 riferita dall'utente. Non è stato osservato un errore Base64 o di
 algoritmo non supportato. SignedCms ha confermato la firma su Windows e
-l'ha rifiutata su Ubuntu 24.04 in WSL con PowerShell 7.6.3. La causa non è
-stata determinata. Il file reale non fa parte dei test permanenti.
+l'ha rifiutata su Ubuntu 24.04 in WSL con PowerShell 7.6.3. Sullo stesso
+file Bouncy Castle 1.83 ha confermato la firma su Ubuntu. La pagina Flask
+ha mostrato una fattura con una riga e l'avviso di discordanza. La causa
+della differenza resta da accertare. Il file non è incluso nel repository.
 
 ## Anteprima e secondo controllo
 
@@ -27,21 +29,34 @@ verifica positiva. Se entrambi i motori confermano la firma ma restituiscono
 contenuti diversi, anche la consultazione viene bloccata. La pagina mostra
 i valori dichiarati nel file e non esegue riconciliazioni contabili.
 
-Per l'importazione OpenSSL resta obbligatorio. Un rifiuto esplicito di
-SignedCms blocca anche una busta accettata da OpenSSL. Se PowerShell manca
+Per l'importazione OpenSSL resta obbligatorio. Un rifiuto esplicito del
+secondo motore blocca anche una busta accettata da OpenSSL. Se il motore manca
 o supera 15 secondi, il secondo controllo risulta `unavailable` e rimane
 valido il criterio OpenSSL precedente. Ogni livello avvia un processo
-PowerShell separato, con un costo aggiuntivo sui lotti numerosi.
+separato, con un costo aggiuntivo sui lotti numerosi.
 
-In locale serve PowerShell 7 (`pwsh` nel PATH del processo Flask).
-Il Dockerfile include PowerShell 7.6.3 per Linux amd64 e arm64 e verifica
-il checksum del pacchetto. Ricostruire l'immagine con `docker compose build web`.
-Il risultato dipende dal sistema del server, anche se il browser gira su Windows.
+Su Windows si usa SignedCms con PowerShell 7 (`pwsh` nel PATH di Flask).
+Su Linux il Dockerfile compila VerifyCms con Java 21 e controlla le impronte
+dei tre JAR di Bouncy Castle prima della compilazione. Fuori da Docker,
+`INVOICE_CMS_DIR` indica la cartella della classe compilata e dei JAR
+(predefinita `/opt/invoice-cms`). Il motore dipende dal server.
+
+Per aggiornare il solo servizio web dalla cartella del progetto, eseguire
+`docker compose up -d --build --no-deps web`. Aprendo una nuova anteprima P7M
+su Linux deve comparire **Bouncy Castle**. I tentativi storici restano invariati.
+
+## Prova ripetibile con HVA2L
+
+Impostare `HVA2L_TEST_FILE` con il percorso leggibile della copia esterna.
+Eseguire `python -B -m unittest discover -s tests -p test_import_diagnostics.py -v`.
+Il test `test_real_hva2l_preview` controlla impronta, risposta HTTP, dati
+visualizzati e assenza di registrazioni in SQLite temporaneo. Senza la
+variabile la prova reale risulta saltata.
 
 ## Le verifiche restano distinte
 
 - Riconoscimento da byte: XML, BOM/encoding dichiarato, DER, PEM, Base64.
-- Verifica della firma CMS/PKCS#7 con OpenSSL e .NET SignedCms, massimo tre buste annidate.
+- Verifica della firma CMS/PKCS#7 con OpenSSL e il secondo motore, massimo tre buste annidate.
 - Attendibilità del certificato: **non controllata**. `-noverify` esclude
   la verifica della catena; la verifica della firma rimane attiva.
 - XML strict: nessun DOCTYPE, entità esterne o correzione distruttiva.
